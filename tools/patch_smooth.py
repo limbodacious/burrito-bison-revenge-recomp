@@ -1,0 +1,39 @@
+"""Smooth drawing (winport/win_smooth.c): the game still steps 45 times a second, and between two steps the
+picture is drawn again as often as the screen shows one. This file only puts the hooks into the runtime.
+tools/patch_win.py calls apply(rel, text) on every file it patches, after its own steps.
+
+It is off unless BBR_SMOOTH=1."""
+
+STEPS = {
+    # the drawing and the event poll of avm2_render_present, each on its own
+    "src/avm2/avm2_display.c": [
+        ("int avm2_render_present(Avm2Context* ctx)\n{\n",
+         """int bbr_smooth_ready(void) { return context != NULL && context->renderer_ok; }
+void bbr_smooth_walk(Avm2Context* ctx) { avm2_render_walk(ctx); }
+int bbr_smooth_poll(Avm2Context* ctx) { return renderer_poll(ctx->app); }
+
+int avm2_render_present(Avm2Context* ctx)
+{
+"""),
+    ],
+    # the frame loop: hand it the picture, and the time it would sleep until the next step
+    "src/avm2/avm2_main.c": [
+        ("int close = avm2_render_present(ctx);\n",
+         "extern int bbr_smooth_present(Avm2Context*);\n\t\t\t\t\tint close = bbr_smooth_present(ctx);\n"),
+        ("\t\t\tnext_due_ms += frame_budget_ms;\n",
+         """			next_due_ms += frame_budget_ms;
+			if (!uncapped)
+			{
+				extern void bbr_smooth_wait(Avm2Context*, double, double);
+				bbr_smooth_wait(ctx, next_due_ms, frame_budget_ms);
+				now_ms = emscripten_get_now();
+			}
+"""),
+    ],
+}
+
+def apply(rel, text):
+    for old, new in STEPS.get(rel, []):
+        assert text.count(old) == 1, f"{rel}: {text.count(old)} of {old[:60]!r}"
+        text = text.replace(old, new)
+    return text

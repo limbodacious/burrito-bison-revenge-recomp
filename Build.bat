@@ -1,0 +1,33 @@
+@echo off
+setlocal
+set "SWF=%~f1"
+cd /d "%~dp0"
+if "%~1"=="" (
+  echo Drag your bbr_k.swf file onto Build.bat.
+  goto :stop
+)
+set "PY=pytool\tools\python.exe"
+if exist "%PY%" goto :build
+if not exist pytool mkdir pytool
+echo Downloading a private copy of Python, nothing is installed...
+"%SystemRoot%\System32\curl.exe" -sfL -o pytool\python.zip https://www.nuget.org/api/v2/package/python/3.13.17 || goto :nopython
+"%SystemRoot%\System32\certutil.exe" -hashfile pytool\python.zip SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5" >nul || goto :nopython
+"%SystemRoot%\System32\tar.exe" -xf pytool\python.zip -C pytool || goto :nopython
+:build
+if exist build\game (
+  "%PY%" -I tools\build_win.py all --jobs 2 || goto :stop
+) else (
+  "%PY%" -I tools\from_swf.py "%SWF%" || goto :stop
+)
+echo.
+echo Done: build\win\app\BurritoBisonRevenge.exe
+if not defined NOPAUSE (
+  explorer build\win\app
+  pause
+)
+exit /b 0
+:nopython
+echo Build stopped. Could not download or verify Python.
+:stop
+if not defined NOPAUSE pause
+exit /b 1

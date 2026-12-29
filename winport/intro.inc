@@ -1,0 +1,170 @@
+// The Juicy Beast intro, as the original file around the game showed it (added to avm2_display.c by
+// tools/patch_win.py). First its loading bar (main frame 1 and a wipe, frames 2 to 22), then from
+// "JBIntro" (frame 40): fade in, the beast (it holds the timeline until it is done), then a wipe. The game
+// starts under the wipe at frame 70, and the wipe is gone at frame 79. Its own code (ads, domain check,
+// Kongregate, the bar) is left out in tools/gen_movies.py, so what that code did is done here.
+// BBR_LOADBAR=0 leaves the bar out. BBR_NOINTRO=1 goes straight to the game.
+#include <audio/audio.h>
+static Avm2Object* g_bbr_intro;
+static Avm2Context* g_bbr_ctx;
+void bbr_state_context(Avm2Context* ctx) { g_bbr_ctx = ctx; }
+static int g_bbr_game_started;
+
+// The loading bar. Flash filled it while the file came in; here all of it is in memory already, so it fills
+// over a set time. Flash then slid in a PLAY button and waited for it; this goes on by itself.
+#define BAR_IN 14     // ticks: it slides in (its frames 54 to 68)
+#define BAR_FILL 68   // ticks: 0 to 100, 1.5 s
+#define BAR_FULL 38   // ticks: full, as long as in the file (the bar's frames 101 to 138)
+static int g_bbr_load = -1;   // ticks the bar has been up; -1 = not showing
+static int g_bbr_wipe;        // the wipe after the bar: 1, then one more for each of its two sounds
+
+void bbr_intro_begin(Avm2Context* ctx)
+{
+	MovieEntry* e = findMovieEntry("intro.swf");
+	const char* off = getenv("BBR_NOINTRO");
+	if (e == NULL || ctx->stage == NULL || ctx->root == NULL || (off != NULL && off[0] == '1')) return;
+	if (g_child_movie_count >= AVM2_MAX_CHILD_MOVIES) return;
+	const Avm2MovieTables* t = (const Avm2MovieTables*) e->avm2_tables;
+	const Avm2DomainScope* scope = avm2_domain_scope_new(ctx, avm2_domain_root_scope(ctx));
+	avm2_abc_register_movie(ctx, t, scope);
+	g_child_movies[g_child_movie_count++] = t;
+
+	g_timeline_instantiation = 1;
+	Avm2Object* mc = display_alloc_instance(ctx, ctx->builtins.movieclip_class);
+	g_timeline_instantiation = 0;
+	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, mc);
+	x->char_id = (uint16_t) t->char_id_base;
+	x->movie_scope = scope;
+	x->timeline = timeline_for_char(x->char_id);
+	if (x->timeline == NULL) { fprintf(stderr, "[intro] no timeline, skipped\n"); return; }
+	x->instantiated_by_timeline = 1;
+	run_frame_internal(ctx, mc, 1);
+	flush_queued_places(ctx, mc);
+	x->constructed = 1;
+	display_run_constructor_catching(ctx, mc, NULL);
+
+	// The game waits off the stage; it has not run anything yet.
+	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
+	remove_child_from_depth_list(sext, ctx->root);
+	render_list_remove(sext, ctx->root);
+	x->depth = 1;
+	x->parent = ctx->stage;
+	mark_attached(ctx, x, ctx->stage);
+	replace_at_depth(ctx, sext, mc, 1);
+	g_bbr_intro = mc;
+	const char* bar = getenv("BBR_LOADBAR");
+	if (bar != NULL && bar[0] == '0')
+	{
+		run_goto(ctx, mc, 40, 0);
+		x->playing = 1;
+	}
+	else
+	{
+		g_bbr_load = 0;
+		x->playing = 0;   // it stays on frame 1 while the bar is up
+	}
+	fprintf(stderr, "[intro] start\n");
+}
+
+static Avm2Object* bbr_child(Avm2Context* ctx, Avm2Object* of, const char* name)
+{
+	Avm2DisplayObjectExt* p = of != NULL ? avm2_display_ext_of(ctx, of) : NULL;
+	for (uint32_t i = 0; p != NULL && i < p->render_len; i++)
+	{
+		Avm2DisplayObjectExt* c = avm2_display_ext_of(ctx, p->render_list[i]);
+		if (c != NULL && c->name != NULL && c->name->len == strlen(name) && memcmp(c->name->utf8, name, c->name->len) == 0)
+			return p->render_list[i];
+	}
+	return NULL;
+}
+
+static void bbr_hold(Avm2Context* ctx, Avm2Object* o, uint16_t frame)   // a clip stays on this frame
+{
+	Avm2DisplayObjectExt* c = o != NULL ? avm2_display_ext_of(ctx, o) : NULL;
+	if (c == NULL || c->timeline == NULL) return;
+	if (c->current_frame != frame) run_goto(ctx, o, frame, 0);
+	c->playing = 0;
+}
+
+static void bbr_still(Avm2Context* ctx, Avm2Object* o)   // a clip and all in it stay on frame 1
+{
+	bbr_hold(ctx, o, 1);
+	Avm2DisplayObjectExt* c = avm2_display_ext_of(ctx, o);
+	for (uint32_t i = 0; c != NULL && i < c->render_len; i++) bbr_still(ctx, c->render_list[i]);
+}
+
+// One tick of the bar. Returns 0 when it is over (or cannot be shown).
+static int bbr_bar_step(Avm2Context* ctx)
+{
+	Avm2Object* pre = bbr_child(ctx, g_bbr_intro, "preloader");
+	Avm2DisplayObjectExt* p = pre != NULL ? avm2_display_ext_of(ctx, pre) : NULL;
+	const int t = g_bbr_load++;
+	if (p == NULL || p->timeline == NULL || t >= BAR_IN + BAR_FILL + BAR_FULL) return 0;
+
+	// The other clips have no code here to stop them: the ad box off the screen, the two logos at rest.
+	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_intro);
+	Avm2Object* ads = bbr_child(ctx, g_bbr_intro, "adBox");
+	bbr_hold(ctx, ads, 16);   // "noAds"
+	for (uint32_t i = 0; i < x->render_len; i++)
+		if (x->render_list[i] != pre && x->render_list[i] != ads) bbr_still(ctx, x->render_list[i]);
+
+	if (t == 0) { run_goto(ctx, pre, 54, 0); p->playing = 1; }   // "noAds": the logo drops, the bar slides in
+	if (p->current_frame >= 91) p->playing = 0;                  // its stop(); 92 on is the PLAY button
+
+	int percent = t <= BAR_IN ? 0 : (t - BAR_IN) * 100 / BAR_FILL;
+	if (percent > 100) percent = 100;
+	Avm2Object* bar = bbr_child(ctx, pre, "bar");
+	bbr_hold(ctx, bar, (uint16_t) (percent > 0 ? percent : 1));
+	Avm2Object* text = bbr_child(ctx, bbr_child(ctx, bar, "symb"), "text");
+	if (text != NULL)
+	{
+		char s[8];
+		const int n = snprintf(s, sizeof(s), "%d", percent);
+		avm2_set_public_property(ctx, avm2_object_value(text), "text", 4, avm2_string(avm2_string_new(ctx, s, (uint32_t) n)));
+	}
+	return 1;
+}
+
+void bbr_intro_step(Avm2Context* ctx)
+{
+	extern void bbr_state_context(Avm2Context*);
+	bbr_state_context(ctx);
+	if (g_bbr_intro == NULL) return;
+	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
+	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_intro);
+	if (g_bbr_load >= 0)
+	{
+		if (bbr_bar_step(ctx)) return;
+		g_bbr_load = -1;
+		g_bbr_wipe = 1;
+		x->playing = 1;   // on from frame 1: the wipe
+		fprintf(stderr, "[intro] loading bar done\n");
+	}
+	// The sounds its timeline starts (tools/start_sounds.py lists them; the runtime skips StartSound tags in
+	// this kind of file): the wipe after the bar with frames 3 and 13, the beast with frame 50, the last wipe
+	// with frame 71. This runs one frame ahead.
+	// The 0 before the last two: how many times more, so each call plays once.
+	if (g_bbr_wipe == 1 && x->current_frame >= 2) { g_bbr_wipe = 2; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }
+	if (g_bbr_wipe == 2 && x->current_frame >= 12) { g_bbr_wipe = 3; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }
+	if (g_bbr_wipe == 3 && x->current_frame >= 21) { g_bbr_wipe = 0; run_goto(ctx, g_bbr_intro, 40, 0); }   // its frame 22: gotoAndPlay("JBIntro")
+	static int sounds;
+	if (sounds == 0 && x->current_frame >= 49) { sounds = 1; audio_start_sound(ctx->app, 4067, 0, 0, 0, 0); }
+	if (sounds == 1 && x->current_frame >= 70) { sounds = 2; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }
+	if (!g_bbr_game_started && x->current_frame >= 70)
+	{
+		g_bbr_game_started = 1;
+		if (x->render_len > 0) full_remove_child(ctx, x, x->render_list[0]);   // the backdrop, it was under the game
+		replace_at_depth(ctx, sext, ctx->root, 0);
+		avm2_display_mark_frame_work(ctx, ctx->root);
+		fprintf(stderr, "[intro] game starts\n");
+	}
+	if (x->current_frame >= 79)
+	{
+		remove_child_from_depth_list(sext, g_bbr_intro);
+		render_list_remove(sext, g_bbr_intro);
+		x->parent = NULL;
+		g_bbr_intro = NULL;
+		fprintf(stderr, "[intro] done\n");
+	}
+}
+
