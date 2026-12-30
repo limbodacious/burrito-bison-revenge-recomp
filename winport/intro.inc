@@ -3,7 +3,7 @@
 // "JBIntro" (frame 40): fade in, the beast (it holds the timeline until it is done), then a wipe. The game
 // starts under the wipe at frame 70, and the wipe is gone at frame 79. Its own code (ads, domain check,
 // Kongregate, the bar) is left out in tools/gen_movies.py, so what that code did is done here.
-// BBR_LOADBAR=0 leaves the bar out. BBR_NOINTRO=1 goes straight to the game.
+// BBR_LOADBAR=0 leaves the bar out. BBR_NOINTRO=1 goes straight to the game: black, then the title fades in.
 #include <audio/audio.h>
 static Avm2Object* g_bbr_intro;
 static Avm2Context* g_bbr_ctx;
@@ -18,11 +18,79 @@ static int g_bbr_game_started;
 static int g_bbr_load = -1;   // ticks the bar has been up; -1 = not showing
 static int g_bbr_wipe;        // the wipe after the bar: 1, then one more for each of its two sounds
 
+static Avm2Object* bbr_child(Avm2Context* ctx, Avm2Object* of, const char* name);
+
+// Without the intro the game would be seen setting itself up (the plain purple, then the menu buttons, then the
+// title). A black cover lies over it until the title has come in, then fades.
+#define COVER_FADE 30     // ticks: two thirds of a second
+#define COVER_MOST 450    // ticks: it goes after 10 s even if the title is not found
+#define TITLE_READY 25    // the title's frame where all of it is in place (it stops there)
+static Avm2Object* g_bbr_cover;
+static int g_bbr_cover_ticks, g_bbr_cover_fade;
+
+static void bbr_cover_begin(Avm2Context* ctx)
+{
+	g_timeline_instantiation = 1;   // no name of its own, so the game's names stay the same
+	Avm2Object* o = display_alloc_instance(ctx, ctx->builtins.sprite_class);
+	g_timeline_instantiation = 0;
+	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, o);
+	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
+	if (x == NULL || sext == NULL) return;
+	x->constructed = 1;
+	x->mouse_enabled = 0;
+	x->depth = 30000;   // over the game
+	x->parent = ctx->stage;
+	mark_attached(ctx, x, ctx->stage);
+	replace_at_depth(ctx, sext, o, 30000);
+	g_bbr_cover = o;
+	const Avm2Value g = avm2_get_public_property(ctx, avm2_object_value(o), "graphics", 8, NULL);
+	const Avm2Value fill[2] = { avm2_number(0), avm2_number(1) };
+	const Avm2Value rect[4] = { avm2_number(-1000), avm2_number(-1000), avm2_number(2720), avm2_number(2480) };   // widescreen too
+	avm2_call_public_property(ctx, g, "beginFill", 9, fill, 2);
+	avm2_call_public_property(ctx, g, "drawRect", 8, rect, 4);
+	avm2_call_public_property(ctx, g, "endFill", 7, NULL, 0);
+	fprintf(stderr, "[intro] off: black until the title\n");
+}
+
+static Avm2Object* bbr_find(Avm2Context* ctx, Avm2Object* of, const char* name, int deep)
+{
+	Avm2Object* o = bbr_child(ctx, of, name);
+	Avm2DisplayObjectExt* p = of != NULL ? avm2_display_ext_of(ctx, of) : NULL;
+	for (uint32_t i = 0; o == NULL && deep > 0 && p != NULL && i < p->render_len; i++)
+		o = bbr_find(ctx, p->render_list[i], name, deep - 1);
+	return o;
+}
+
+static void bbr_cover_step(Avm2Context* ctx)
+{
+	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_cover);
+	if (g_bbr_cover_fade == 0)
+	{
+		Avm2Object* title = bbr_find(ctx, ctx->root, "s_splash", 3);
+		Avm2DisplayObjectExt* t = title != NULL ? avm2_display_ext_of(ctx, title) : NULL;
+		const int ready = t != NULL && t->visible && t->current_frame >= TITLE_READY;
+		if (!ready && ++g_bbr_cover_ticks < COVER_MOST) return;
+		fprintf(stderr, "[intro] %s, tick %d\n", ready ? "title is in: fading" : "title not found: fading", g_bbr_cover_ticks);
+	}
+	if (++g_bbr_cover_fade <= COVER_FADE)
+	{
+		avm2_set_public_property(ctx, avm2_object_value(g_bbr_cover), "alpha", 5,
+		                         avm2_number(1.0 - (double) g_bbr_cover_fade / COVER_FADE));
+		return;
+	}
+	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
+	remove_child_from_depth_list(sext, g_bbr_cover);
+	render_list_remove(sext, g_bbr_cover);
+	x->parent = NULL;
+	g_bbr_cover = NULL;
+}
+
 void bbr_intro_begin(Avm2Context* ctx)
 {
 	MovieEntry* e = findMovieEntry("intro.swf");
 	const char* off = getenv("BBR_NOINTRO");
-	if (e == NULL || ctx->stage == NULL || ctx->root == NULL || (off != NULL && off[0] == '1')) return;
+	if (ctx->stage == NULL || ctx->root == NULL) return;
+	if (e == NULL || (off != NULL && off[0] == '1')) { bbr_cover_begin(ctx); return; }
 	if (g_child_movie_count >= AVM2_MAX_CHILD_MOVIES) return;
 	const Avm2MovieTables* t = (const Avm2MovieTables*) e->avm2_tables;
 	const Avm2DomainScope* scope = avm2_domain_scope_new(ctx, avm2_domain_root_scope(ctx));
@@ -129,6 +197,7 @@ void bbr_intro_step(Avm2Context* ctx)
 {
 	extern void bbr_state_context(Avm2Context*);
 	bbr_state_context(ctx);
+	if (g_bbr_cover != NULL) bbr_cover_step(ctx);
 	if (g_bbr_intro == NULL) return;
 	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
 	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_intro);
