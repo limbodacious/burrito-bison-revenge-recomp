@@ -910,7 +910,7 @@ static int spr_is_plain(const HqsItem* e)
 }
 
 // Paints the shapes el[0 .. n) as one picture, `grow` times larger. The new item, or -1.
-static int spr_paint(WebGPURenderContext* ctx, SprShape* sh, const SprEl* el, int n, int part, double grow, const int* clip)
+static int spr_paint_bare(WebGPURenderContext* ctx, SprShape* sh, const SprEl* el, int n, int part, double grow, const int* clip)
 {
 	const int frame[2] = { hqs_frame[0], hqs_frame[1] }, phase[2] = { hqs_phase[0], hqs_phase[1] };
 	u32 m = 0;
@@ -960,6 +960,19 @@ static int spr_paint(WebGPURenderContext* ctx, SprShape* sh, const SprEl* el, in
 	memcpy(hqs_frame, frame, sizeof(frame));
 	memcpy(hqs_phase, phase, sizeof(phase));
 	return made;
+}
+
+static int spr_paint(WebGPURenderContext* ctx, SprShape* sh, const SprEl* el, int n, int part, double grow, const int* clip)
+{
+#if HQM
+	const struct HqmMask* m = hqm_now;
+	hqm_now = NULL;
+#endif
+	const int at = spr_paint_bare(ctx, sh, el, n, part, grow, clip);
+#if HQM
+	hqm_now = m;
+#endif
+	return at;
 }
 
 // --- Drawing
@@ -1170,6 +1183,7 @@ static void spr_put(WebGPURenderContext* ctx, const SprItem* it, const double* k
 static int spr_set(WebGPURenderContext* ctx, SprShape* sh, SprEl* el, int n)
 {
 	int why = SPR_FULL, exact[SPR_PARTS], at[SPR_PARTS];
+	if (g_spr.log && (sh->bad || sh->plain)) { static int q; if (q++ < 30) fprintf(stderr, "[kind] set: bad %d plain %d, %zu corners\n", sh->bad, sh->plain, el[0].n); }
 	if (sh->bad || sh->plain) return n == 1 ? spr_old(SPR_KIND) : 0;
 	if (sh->seen_at != hqs_clock) { sh->seen_at = hqs_clock; sh->seen++; }
 	const u32 still = spr_still(sh, el);
@@ -1441,6 +1455,27 @@ static int spr_begin(WebGPURenderContext* ctx)
 	return 1;
 }
 
+// Whether hqs_affine has taken the frame off. What stays is where the stage starts: 150 px in fullscreen, for the bars.
+static int spr_near(const double kd[7])
+{
+	return fabs(kd[2] - 0.25 * lqs_stage_o[0]) < 8.0 && fabs(kd[5] - 0.25 * lqs_stage_o[1]) < 8.0;
+}
+
+// While a mask is open hqs_on() is 1 and the frame stays in the numbers, for shapes cut by hand. A sprite is painted
+// whole and the mask cuts it when it is drawn, so measuring and painting go as if none were open.
+static int spr_affine(const WebGPURenderContext* ctx, u32 transform_id, double kd[7], double k[7], double* scale)
+{
+#if HQM
+	const struct HqmMask* m = hqm_now;
+	hqm_now = NULL;
+#endif
+	const int ok = hqs_affine(ctx, transform_id, kd, k, scale);
+#if HQM
+	hqm_now = m;
+#endif
+	return ok;
+}
+
 // 1 = the timeline shape is taken; spr_sync draws it.
 static int spr_draw(WebGPURenderContext* ctx, size_t offset, size_t num_verts, u32 transform_id, u32 cxform_id)
 {
@@ -1453,8 +1488,10 @@ static int spr_draw(WebGPURenderContext* ctx, size_t offset, size_t num_verts, u
 		double k[7];
 		const float *t = &hairline_xform[(size_t) transform_id * 16], *cx = spr_cxform(ctx, cxform_id);
 		if (cx == NULL || cx[19] != 0.0f || !(cx[15] >= 0.0f && cx[15] <= 1.0f)) why = SPR_COLOUR;
-		else if (t[15] != 1.0f || t[11] == 1.0f || !hqs_affine(ctx, transform_id, e.kd, k, &e.scale)
-		         || !(fabs(e.kd[2]) < 8.0) || !(fabs(e.kd[5]) < 8.0)) why = SPR_KIND;   // too far for hqs_affine to take the frame off
+		else if (g_spr.log && t[15] != 1.0f) { static int q; if (q++ < 9) fprintf(stderr, "[kind] divided %g\n", t[15]); why = SPR_KIND; }
+		else if (g_spr.log && t[11] == 1.0f) { static int q; if (q++ < 9) fprintf(stderr, "[kind] snapped, layer %d\n", ctx->offscreen_depth); why = SPR_KIND; }
+		else if (t[15] != 1.0f || t[11] == 1.0f || !spr_affine(ctx, transform_id, e.kd, k, &e.scale)
+		         || !spr_near(e.kd)) why = SPR_KIND;   // too far for hqs_affine to take the frame off
 		else
 		{
 			if (g_spr.size[0] != (int) ctx->width || g_spr.size[1] != (int) ctx->height)
@@ -1479,6 +1516,7 @@ static int spr_draw(WebGPURenderContext* ctx, size_t offset, size_t num_verts, u
 			memcpy(e.phase, hqs_phase, sizeof(e.phase));
 			e.sh = spr_shape(offset, num_verts);
 			if (e.sh == NULL) why = SPR_FULL;
+			else if (g_spr.log && e.sh->bad) { static int q; if (q++ < 30) fprintf(stderr, "[kind] bad: at %zu, %zu corners\n", offset, num_verts); why = SPR_KIND; }
 			else if (e.sh->bad || !spr_box(ctx, &e)) why = SPR_KIND;
 		}
 	}
@@ -1500,7 +1538,7 @@ static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double 
 #endif
 	const float *cx = spr_cxform(ctx, cxform_id), *t = &hairline_xform[(size_t) transform_id * 16];
 	if (cx == NULL || cx[19] != 0.0f || cx[15] != 1.0f) return spr_old(SPR_COLOUR);
-	if (t[15] != 1.0f || t[11] == 1.0f || !(fabs(kd[2]) < 8.0) || !(fabs(kd[5]) < 8.0)) return spr_old(SPR_KIND);
+	if (t[15] != 1.0f || t[11] == 1.0f || !spr_near(kd)) return spr_old(SPR_KIND);
 	SprShape* sh = spr_shape(h[0], h[1] | 1ull << 63);
 	if (sh == NULL) return spr_old(SPR_FULL);
 	if (sh->bad) return spr_old(SPR_KIND);

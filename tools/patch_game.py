@@ -75,6 +75,8 @@ for rel in patch_shop.FILES:   # no GET MORE MONEY in the shop, share buttons ke
     t = patch_shop.apply(rel, s)
     if t == s: print("already patched:", rel); continue
     f.write_text(t, encoding="utf-8", newline="\n"); print("patched:", rel)
+patch("RecompiledTags/tagMain.c", [   # the achievement said "cybord jawbreaker": its letter d becomes a g (code 185)
+    ("\ttagDefineText(app_context, CHARID(1478), 4524, 28,", "\ttext_data[4524 + 26] = 185;   // BBR-CYBORG\n\ttagDefineText(app_context, CHARID(1478), 4524, 28,")], "BBR-CYBORG")
 patch("RecompiledABC/abc378_methods_0.c", [   # MainChar.throwMe: which song this flight (winport/win_songs.c)
     ("""292, &__ic); }
 \t// 4: IfFalse -> 11
