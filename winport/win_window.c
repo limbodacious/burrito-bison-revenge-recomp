@@ -45,6 +45,20 @@ static int layout(RECT* r)
 	return 1;
 }
 
+// OpenGL, fullscreen: a picture that covers the whole screen (only widescreen does) may be shown by the driver past
+// Windows, straight from its own buffers. Suspected of the flicker of 2026-12-30, not proven. So the window of the
+// picture starts one row lower; the picture keeps its size and place, only its top row is not seen (OpenGL puts it in
+// from the bottom left). BBR_GL_COVER=1: the whole screen.
+static int use_gl(void) { const char* e = getenv("BBR_GPU"); return e != NULL && !strcmp(e, "gl"); }
+static void place(void)
+{
+	RECT c;
+	const char* e = getenv("BBR_GL_COVER");
+	const int cut = use_gl() && !(e != NULL && *e == '1') && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) && GetClientRect(parent, &c)
+	    && view.left <= 0 && view.top <= 0 && view.right >= c.right && view.bottom >= c.bottom;
+	MoveWindow(child, view.left, view.top + cut, view.right - view.left, view.bottom - view.top - cut, FALSE);
+}
+
 // black all around the picture (the child is clipped out of it)
 void win_window_paint(void)
 {
@@ -80,7 +94,7 @@ void win_window_frame(int* w, int* h)
 	if (memcmp(&r, &view, sizeof(r)) != 0)
 	{
 		view = r;
-		MoveWindow(child, r.left, r.top, r.right - r.left, r.bottom - r.top, FALSE);
+		place();
 		repaint = 1;
 	}
 	if (repaint) { win_window_paint(); repaint = 0; }
@@ -302,9 +316,11 @@ void* win_window_init(SDL_Window* w)
 	RECT r;
 	GetClientRect(parent, &r);
 	SetRect(&view, (r.right - 720) / 2, (r.bottom - 480) / 2, (r.right - 720) / 2 + 720, (r.bottom - 480) / 2 + 480);
+	// OpenGL has no loading picture: at its full size before the driver first sees it, not enlarged under it
+	if (use_gl() && layout(&r)) view = r;
 	if (child != NULL)
 	{
-		MoveWindow(child, view.left, view.top, 720, 480, FALSE);
+		place();
 		win_window_paint();
 	}
 	return child != NULL ? child : parent;

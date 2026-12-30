@@ -6,7 +6,7 @@ bills into bitmaps at stage size (Bitmapifier), and fullscreen then blows those 
     from the full scale, so place and size on the stage stay the same.
   * ScrollingPane (abc196) makes no picture of the walls, stands and ground: they are drawn from their shapes,
     sharp at any size (bbr_bake_live). Each piece is one unit wider
-    (bbr_bake_piece) and laid with one unit of overlap (ScrollingLayer, abc95), so that no seam shows.
+    (bbr_bake_piece) and laid with one unit of overlap, the ground with 4 (ScrollingLayer, abc95), so that no seam shows.
 - apply(rel, text), avm2_bitmap.c: how dense a picture may be, and the memory budget (300 MB on top).
 The density stays with its picture, as eighths in the BitmapData's "transparency" (every reader only asks
 whether it is 0; 1 = an ordinary picture)."""
@@ -64,6 +64,23 @@ def apply_game(patch):
         ("\t// 86: Add\n", "\textern int bbr_bake_live(void);\n" + lap + "\t// 86: Add\n"),
         ("\t// 214: Add\n", lap + "\t// 214: Add\n"),
     ], TAG)
+    # The ground's paints end raggedly, up to 1.5 units short of the piece's own end: one unit of overlap left gaps
+    # in it at every join. It gets 4, about what the artists gave its first two pieces (3.8). The game's own scroll()
+    # moves the left piece once the right one ends at 820; the narrowest ground (860) then starts at -40, and
+    # widescreen shows from -67: there it waits until 790 (787 is the last that is seen).
+    laid = lap.split("   //")[0]
+    more = laid.replace("- 1.0", "- bbr_bake_lap(act->ctx, loc[0])") + "   // BBR-LAP\n"
+    F = "RecompiledABC/abc95_methods.c"
+    patch(F, [
+        ("\textern int bbr_bake_live(void);\n" + lap + "\t// 86: Add\n",
+         "\textern int bbr_bake_live(void);\n\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n" + more + "\t// 86: Add\n"),
+        (lap + "\t// 214: Add\n", more + "\t// 214: Add\n"),
+        ("\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(100);\n",
+         "\textern int bbr_wide_on(void);\n\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n"
+         "\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(bbr_wide_on() && bbr_bake_lap(act->ctx, loc[0]) > 1.0 ? 70 : 100);\n"),
+        ("\t// 71: PushInt 1\n\tstk[sp++] = avm2_integer(1);\n\t// 72: Subtract\n",
+         "\t// 71: PushInt 1\n\tstk[sp++] = avm2_number(bbr_bake_lap(act->ctx, loc[0]));\n\t// 72: Subtract\n"),
+    ], "BBR-LAP")
 
 RUN = r'''// --- BBR-BAKE (tools/patch_bake.py) ---------------------------------------
 #define BAKE_SIDE 1024.0                      // up to here a picture may be twice the size
@@ -96,6 +113,12 @@ void bbr_bake_piece(Avm2Context* ctx, Avm2Value pane)
 {
 	const double w = avm2_coerce_to_number(ctx, avm2_get_public_property(ctx, pane, "width", 5, NULL));
 	if (w > 1.0) avm2_set_public_property(ctx, pane, "width", 5, avm2_number(w + 1.0));
+}
+// How far a layer's pieces lie over each other: more for the ground (sprite 868), whose paints have ragged ends.
+double bbr_bake_lap(Avm2Context* ctx, Avm2Value layer)
+{
+	const Avm2DisplayObjectExt* ext = bbr_bake_live() && layer.kind == AVM2_VALUE_OBJECT ? avm2_display_ext_of(ctx, layer.u.obj) : NULL;
+	return ext != NULL && ext->char_id == 868 ? 4.0 : 1.0;
 }
 // The density for a picture of *w x *h, in eighths; sets the size to make (even, so that it can halve).
 double bbr_bake_pick(double* w, double* h)

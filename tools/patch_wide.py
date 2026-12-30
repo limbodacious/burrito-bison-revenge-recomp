@@ -337,8 +337,6 @@ static void bbr_wide_look(Avm2Context* ctx)
 	else if (ui == NULL && ctx->stage != NULL)
 	{
 		bbr_wide_park(ctx, ctx->stage, &id, 0, "adBox");   // the intro's advert
-		extern int bbr_bar_waits(void);
-		if (bbr_bar_waits()) bbr_wide_park(ctx, ctx->stage, &id, 0, "bar");   // its loading bar, before it slides in
 		bbr_wide_park(ctx, ctx->stage, &id, 0, "bb_playgame");   // its PLAY GAME button, waiting left of the stage
 	}
 	if (bbr_wide_on() > 1)
