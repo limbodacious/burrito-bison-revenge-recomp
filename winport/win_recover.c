@@ -1,6 +1,8 @@
 // When Windows resets the graphics driver, wgpu-native cannot carry on: the next call with the lost device
 // panics, and the panic ends the program. The device and what was made with it are not rebuilt here. The game
-// starts itself again, waits for each frame from then on (BBR_WAIT=1), and notes it in graphics-resets.log.
+// starts itself again and notes it in graphics-resets.log. It comes back on OpenGL, and a small file beside the
+// program makes later starts use OpenGL too (win_settings.c reads it). A reset on OpenGL itself: the restart
+// waits for each frame (BBR_WAIT=1).
 // How a reset is noticed, whichever comes first: wgpu's device lost or error callback, DirectX 12's "device
 // removed" answer (asked once a frame), or the panic itself (it is raised as an exception before it ends us).
 // BBR_NORECOVER=1 turns restarting off, as does a test run. BBR_FAKE_RESET=<frames> acts a reset out.
@@ -24,7 +26,7 @@ extern void win_crash_step(const char* label), win_crash_chip(const char* name),
 static volatile LONG going, quitting;
 static char adapter_name[128] = "unknown";
 static const char* volatile last_pass = "none";
-static int dx12;
+static int dx12, opengl;
 static ID3D12Device* devices[4];
 static ULONGLONG started;
 static LPTOP_LEVEL_EXCEPTION_FILTER earlier_filter;
@@ -60,6 +62,20 @@ static void note(const char* cause, const char* did)
 	FILE* f = bbr_open_a(path, "ab");
 	if (f == NULL) return;
 	fwrite(line, 1, size, f);
+	fclose(f);
+}
+
+static void remember_opengl(void)
+{
+	wchar_t path[MAX_PATH + 32];
+	DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+	if (!n || n >= MAX_PATH) return;
+	while (n > 0 && path[n - 1] != L'\\') n--;
+	wcscpy(path + n, L"opengl-after-freeze.txt");
+	FILE* f = bbr_open(path, "wb");
+	if (f == NULL) return;
+	fputs("The graphics froze on this PC, so the game draws with OpenGL while settings.ini says renderer = auto.\r\n"
+	      "Delete this file to go back.\r\n", f);
 	fclose(f);
 }
 
@@ -116,9 +132,10 @@ static void reset_seen(const char* cause)
 		char times[64];
 		snprintf(times, sizeof(times), "%llu %llu", b, t);
 		SetEnvironmentVariableA("BBR_RESET", times);
-		SetEnvironmentVariableA("BBR_WAIT", "1");   // the gentler way: each frame is finished before the next
+		if (opengl) SetEnvironmentVariableA("BBR_WAIT", "1");   // the gentler way: each frame is finished before the next
+		else { SetEnvironmentVariableA("BBR_GPU", "gl"); remember_opengl(); }
 		SetEnvironmentVariableA("BBR_FAKE_RESET", NULL);
-		note(cause, "restarting");
+		note(cause, opengl ? "restarting" : "restarting on OpenGL");
 	}
 	fflush(NULL);
 	if (!start_again())
@@ -173,6 +190,7 @@ void win_recover_adapter(WGPUAdapter adapter)
 	WGPUAdapterInfo i = {0};
 	wgpuAdapterGetInfo(adapter, &i);
 	dx12 = i.backendType == WGPUBackendType_D3D12;
+	opengl = i.backendType == WGPUBackendType_OpenGL;
 	snprintf(adapter_name, sizeof(adapter_name), "%.*s (%s)", (int) i.device.length, i.device.data ? i.device.data : "",
 		dx12 ? "DirectX 12" : i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : i.backendType == WGPUBackendType_OpenGL ? "OpenGL" : "other");
 	char full[160];
@@ -234,7 +252,7 @@ static DWORD WINAPI restarted_notice(void* p)
 {
 	(void) p;
 	say(L"The graphics stopped (usually Windows resetting the graphics driver), so the game restarted itself.\n\n"
-	    L"Your saved progress is kept. The flight you were in is lost. What happened is in crash-report.txt.");
+	    L"Your saved progress is kept. The run you were in is lost. What happened is in crash-report.txt.");
 	return 0;
 }
 

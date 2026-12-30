@@ -10,6 +10,9 @@ RT, OBJ, PAT, PORT = B/"runtime", OUT/"obj", OUT/"patched", ROOT/"winport"
 MODE = sys.argv[1] if len(sys.argv) > 1 else "all"
 JOBS = int(sys.argv[sys.argv.index("--jobs")+1]) if "--jobs" in sys.argv else 2
 sys.path.insert(0, str(ROOT/"tools"))
+import guard
+if __name__ == "__main__":   # a first build writes about 1 GB; from_swf.py has already checked the space for its own
+    guard.heavy("the build", 0.3 if (ROOT/"build/from-swf").exists() else 0.6 if OBJ.is_dir() and len(list(OBJ.glob("*.o"))) > 500 else 1.6)
 from get_wintools import LLVM, ZLIB, compiler_env
 from from_swf import read_swf, verify
 swf = B/"game.swf"
@@ -40,26 +43,78 @@ s = re.sub(r"\.section [^\n]*", ".data", s); s = re.sub(r"\n\s*\.(type|size) [^\
 PACK = OUT/"packed"; PACK.mkdir(parents=True, exist_ok=True); packed = []
 def write_new(path, text):
     if not path.exists() or path.read_text() != text: path.write_text(text, newline="\n")
+SPLIT = {"path_data": 12}   # stored column by column, which packs a third smaller
+REMADE = {"bbr_snd_raw": "bbr_snd_image", "bbr_jb_raw": "bbr_jb_image"}   # a movie's file is its unpacked form packed again, so it is made, not stored
+remade, sizes = [], {}
 def pack(asm):
     out = []
     for sym, name in re.findall(r'(?m)^(\w+):\n\t\.incbin "([^"]+)"', asm):
-        src, z = TAB/name, PACK/(sym+".z")
-        if not z.exists() or z.stat().st_mtime < src.stat().st_mtime: z.write_bytes(zlib.compress(src.read_bytes(), 6))
-        packed.append((sym, src.stat().st_size, z.stat().st_size))
-        out.append(f'\t.bss\n\t.globl {sym}\n\t.p2align 4\n{sym}:\n\t.space {src.stat().st_size}\n'
-                   f'\t.section .rdata,"dr"\n\t.globl packed_{sym}\npacked_{sym}:\n\t.incbin "{z.as_posix()}"\n')
+        src = TAB/name; size = sizes[sym] = src.stat().st_size
+        out.append(f'\t.bss\n\t.globl {sym}\n\t.p2align 4\n{sym}:\n\t.space {size}\n')
+        if sym in REMADE: remade.append((sym, REMADE[sym], zlib.crc32(src.read_bytes()))); continue
+        k = SPLIT.get(sym, 1); z = PACK/f"{sym}.{k}.z9"   # the name says how it was packed, so another way means another file
+        if not z.exists() or z.stat().st_mtime < src.stat().st_mtime:
+            data = src.read_bytes()
+            z.write_bytes(zlib.compress(b"".join(data[i::k] for i in range(k)), 9))
+        packed.append((sym, size, z.stat().st_size, k))
+        out.append(f'\t.section .rdata,"dr"\n\t.globl packed_{sym}\npacked_{sym}:\n\t.incbin "{z.as_posix()}"\n')
     return "".join(out)
 bt, md = OUT/"big_tables.S", OUT/"movie_data.S"
 write_new(bt, pack(s)); write_new(md, pack((GEN/"movie_data.S").read_text()))
-write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <zlib.h>\n"
-    + "".join(f"extern unsigned char {n}[]; extern const unsigned char packed_{n}[];\n" for n, _, _ in packed)
-    + "__attribute__((constructor(101))) static void unpack(void)\n{\n"
-    + "".join(f"\t{{ uLongf n = {a}; if (uncompress({n}, &n, packed_{n}, {b}) != Z_OK || n != {a}) abort(); }}\n" for n, a, b in packed)
+write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <string.h>\n#include <zlib.h>\n"
+    + "".join(f"extern unsigned char {n}[]; extern const unsigned char packed_{n}[];\n" for n, *_ in packed)
+    + "".join(f"extern unsigned char {n}[];\n" for n, *_ in remade)
+    + """static void part(unsigned char* to, uLongf n, const unsigned char* from, uLong len)
+{
+	uLongf got = n;
+	if (uncompress(to, &got, from, len) != Z_OK || got != n) abort();
+}
+static void columns(unsigned char* to, uLongf n, const unsigned char* from, uLong len, unsigned k)
+{
+	unsigned char* all = malloc(n);
+	if (all == NULL) abort();
+	part(all, n, from, len);
+	const unsigned char* p = all;
+	for (unsigned i = 0; i < k; i++) for (uLongf j = i; j < n; j += k) to[j] = *p++;
+	free(all);
+}
+static void remake(unsigned char* to, uLongf n, const unsigned char* image, uLong len, uLong crc)
+{
+	memcpy(to, image, 8); to[0] = 'C';
+	uLongf got = n - 8;
+	if (compress2(to + 8, &got, image + 8, len - 8, 6) != Z_OK || got != n - 8 || crc32(0, to, n) != crc) abort();
+}
+__attribute__((constructor(101))) static void unpack(void)
+{
+"""
+    + "".join(f"\tpart({n}, {a}, packed_{n}, {b});\n" if k == 1 else f"\tcolumns({n}, {a}, packed_{n}, {b}, {k});\n" for n, a, b, k in packed)
+    + "".join(f"\tremake({n}, {sizes[n]}, {i}, {sizes[i]}, {crc}u);\n" for n, i, crc in remade)
     + "}\n")
 rt["movie_data"] = md; rt["unpack"] = OUT/"unpack.c"
 game = sorted((B/"RecompiledABC").glob("*.c")) + sorted((B/"RecompiledScripts").glob("*.c"))
 game += [f for f in sorted((B/"RecompiledTags").glob("*.c")) if f.name != "draws.c"] + [TAB/"draws.c", bt]
 game = {f.stem: f for f in game}
+
+# The timeline files spell out whole movies and sounds as byte lists. Those bytes are already inside the movie files
+# above, so a copy of each timeline points there instead of storing them again. A list not found there stays as it is.
+SHARED = {"bbr_snd_raw": GEN/"sounds.raw", "bbr_jb_image": GEN/"intro.image", "bbr_snd_image": GEN/"sounds.image"}
+DEDUP = OUT/"dedup"; DEDUP.mkdir(exist_ok=True)
+def share(f):
+    out = DEDUP/f.name
+    if out.exists() and out.stat().st_mtime > max(x.stat().st_mtime for x in (f, *SHARED.values())): return out
+    blobs = {sym: p.read_bytes() for sym, p in SHARED.items()}
+    def point(m):
+        data = bytes(map(int, m[2].strip().rstrip(",").split(",")))
+        for sym, blob in blobs.items():
+            at = blob.find(data)
+            if at >= 0: return f"extern const uint8_t {sym}[];\n#define {m[1]} ({sym} + {at})"
+        return m[0]
+    text = f.read_text(encoding="latin-1")
+    out.write_text(re.sub(r"(?ms)^static const uint8_t ((?:bin|snd)_\d+_bytes)\[\] = \{(.*?)^\};", point, text), encoding="latin-1", newline="\n")
+    return out
+for files in (rt, game):
+    for k in files:
+        if k.endswith("abc_timeline"): files[k] = share(files[k])
 
 ix = OUT/"inc"; (ix/"memory").mkdir(parents=True, exist_ok=True)
 shutil.copy2(RT/"src/avm2/avm2_bitmap.c", ix/"avm2_bitmap_kernels.inc")
@@ -114,11 +169,17 @@ if bad: sys.exit(1)
 if MODE != "runtime":
     app = OUT/"app"; app.mkdir(exist_ok=True)
     rsp = OUT/"objs.rsp"; rsp.write_text("\n".join(f'"{(OBJ/(k+".o")).as_posix()}"' for k in todo), encoding="utf-8")
+    import make_icon; ico = make_icon.make()   # the first icon in the program is also the window's
+    (OBJ/"icon.rc").write_text(f'1 ICON "{ico.as_posix()}"\n', encoding="utf-8")
+    subprocess.run([str(LLVM/"bin/x86_64-w64-mingw32-windres.exe"), str(OBJ/"icon.rc"), "-O", "coff", "-o", str(OBJ/"icon.res.o")], env=ENV, check=True)
     t0 = time.time()
-    r = subprocess.run([CC, f"@{rsp}", "-o", str(app/"BurritoBisonRevenge.exe"), "-Wl,--stack,75497472", f"-L{SDL/'lib'}", "-lSDL3",
+    r = subprocess.run([CC, f"@{rsp}", str(OBJ/"icon.res.o"), "-o", str(app/"BurritoBisonRevenge.exe"), "-Wl,--stack,75497472", "-Wl,--subsystem,windows", "-Wl,-S", f"-L{SDL/'lib'}", "-lSDL3",
         str(WG/"lib/libwgpu_native.dll.a"), "-lm", "-l:libwinpthread.a"], env=ENV, capture_output=True, text=True, errors="replace")
     print(r.stderr[-5000:], f"link exit {r.returncode} in {time.time()-t0:.1f}s")
     if r.returncode: sys.exit(1)
-    shutil.copy2(SDL/"bin/SDL3.dll", app); shutil.copy2(WG/"lib/wgpu_native.dll", app)
+    for dll in (SDL/"bin/SDL3.dll", WG/"lib/wgpu_native.dll"):   # without their debugging names, 5 MB smaller
+        subprocess.run([str(LLVM/"bin/llvm-strip.exe"), "-o", str(app/dll.name), str(dll)], env=ENV, check=True)
+    import make_settings; print("settings.ini:", make_settings.make(app))   # there before the first start
     if (ROOT/"build/from-swf").exists():
         from from_swf import tidy; tidy()
+    if (ROOT/"tools/handover.py").exists(): print("Not for the owner yet: python -I tools/handover.py ready")

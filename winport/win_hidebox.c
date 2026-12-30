@@ -1,6 +1,7 @@
 // The brown box behind the shop's [adult swim] games button. It has no name in the game: it is one outline in the
 // shop's background drawing (shape 1787). It is shrunk to a point, both in the outline the renderer fills and in
-// the triangles, before the game starts. BBR_MONEY_BUTTON=1 keeps it, like the button itself (tools/patch_shop.py).
+// the triangles, before the game starts. BBR_SHOW_ASLOGO=1 keeps it, like the button itself; unset, it follows
+// BBR_MONEY_BUTTON (tools/patch_shop.py).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>
@@ -17,10 +18,17 @@ extern float path_data[][3];       // command (5 move, 2 line, 3 curve control, 
 #define BOX_COLOUR 17188     // shared with one patch at the top left, which the BOX_LEFT test leaves alone
 #define BOX_LEFT (1150 * 20.0f)
 
+static int logo_shown(void)
+{
+	const char* v = getenv("BBR_SHOW_ASLOGO");
+	if (v == NULL) v = getenv("BBR_MONEY_BUTTON");
+	return v != NULL && v[0] == '1';
+}
+
+// After win_settings.c (102) has read settings.ini.
 __attribute__((constructor)) static void win_hidebox(void)
 {
-	const char* v = getenv("BBR_MONEY_BUTTON");
-	if (v != NULL && v[0] == '1') return;
+	if (logo_shown()) return;
 	DWORD was;
 	float (*p)[3] = path_data + PATH_FROM;
 	// Only if the drawing is still the one these numbers were read from.

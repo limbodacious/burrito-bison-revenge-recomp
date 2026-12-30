@@ -138,13 +138,117 @@ static void pass_stop(WebGPURenderContext* ctx)
 """),
  ("	render_webgpu_ensure_blend_resources(ctx);\n	{\n		int P = ctx->filter_pad_request;\n",
   "	render_webgpu_ensure_blend_resources(ctx);\n	side_layer(ctx);\n	{\n		int P = ctx->filter_pad_request;\n"),
- # A layer opened inside another blurred the whole screen (most of the shop: 20 fps). The inner one now keeps
- # its own area; the outer one, whose area is then lost, blurs the whole screen as before.
- ("static int g_ext_blind;", "static int g_ext_blind;\nstatic unsigned char g_ext_child[32];   // the capture at this depth had another inside it"),
- ("	g_ext.full = ctx->offscreen_depth != 0 || g_ext_blind || !filter_bounds_on();\n",
-  "	g_ext.full = ctx->offscreen_depth >= 30 || g_ext_blind || !filter_bounds_on();\n	if (ctx->offscreen_depth < 30) { g_ext_child[ctx->offscreen_depth] = 1; g_ext_child[ctx->offscreen_depth + 1] = 0; }\n"),
+ # A layer that had others inside it was blurred over the whole screen (most of the shop), as only one area was kept.
+ # Now each open layer has its own: what it drew itself and what its children put into it, with the filters' reach.
+ # A child without textures of its own (see begin_offscreen_pass) still makes every open layer whole.
+ # BBR_NEST=0: a layer with another inside it is blurred whole, as before.
+ ("coloured geometry goes through render_webgpu_draw_shape. Anything else that\n// paints into an open capture (a blend group, a nested filter, a turned layer), a\n// perspective matrix, or a vertex without a CPU copy sets `full`: no limit.\n",
+  "coloured geometry goes through render_webgpu_draw_shape. Whatever else paints into\n// an open capture (a blend group, a nested filter, a turned layer) adds the box it is\n// drawn in. A perspective matrix or a vertex without a CPU copy sets `full`: no limit.\n// g_ext_cap has the captures that are open, by offscreen_depth; g_ext the one closed last.\n"),
+ ("static int g_ext_blind;", "static __typeof__(g_ext) g_ext_cap[32], g_ext_cap_turned[32];   // the second: put aside for a turned layer\nstatic int g_ext_child_opens;   // the depth begin_child_layer opens a layer at\nstatic int g_ext_blind;"),
+ ("""// Something other than draw_shape paints into the open capture.
+static void filter_ext_spoil(void)
+{
+	if (g_ext.on) g_ext.full = 1;
+}
+""", """static int ext_nest_on(void)
+{
+	static int on = -1;
+	if (on < 0)
+	{
+		const char* e = getenv("BBR_NEST");
+		on = !(e != NULL && atoi(e) == 0);
+#if SCN
+		if (scn_on()) on = 0;   // the scene follows layers in its own way
+#endif
+	}
+	return on;
+}
+
+// The open capture that is painted into; NULL = none, or its rect does not matter any more.
+static __typeof__(g_ext)* ext_cap_open(const WebGPURenderContext* ctx)
+{
+	const int d = ctx->offscreen_depth;
+	return d < 1 || d > 31 || g_ext_cap[d].full ? NULL : &g_ext_cap[d];
+}
+
+static void ext_cap_add(__typeof__(g_ext)* e, double x0, double y0, double x1, double y1)
+{
+	if (e == NULL || e->full) return;
+	if (!(x0 > -1.0e6 && y0 > -1.0e6 && x1 < 1.0e6 && y1 < 1.0e6)) { e->full = 1; return; }
+	if (e->empty || x0 < e->x0) e->x0 = x0;
+	if (e->empty || y0 < e->y0) e->y0 = y0;
+	if (e->empty || x1 > e->x1) e->x1 = x1;
+	if (e->empty || y1 > e->y1) e->y1 = y1;
+	e->empty = 0;
+}
+
+static void ext_all_full(void)
+{
+	for (int i = 0; i < 32; i++) g_ext_cap[i].full = 1;
+}
+
+// The layer closed last is drawn, its rect grown by (gx, gy), into the capture that is open.
+static void filter_ext_into(const WebGPURenderContext* ctx, double gx, double gy)
+{
+	__typeof__(g_ext)* e = ext_cap_open(ctx);
+	if (e == NULL) return;
+	if (g_ext.full) e->full = 1;
+	else if (!g_ext.empty) ext_cap_add(e, floor(g_ext.x0 - gx), floor(g_ext.y0 - gy), ceil(g_ext.x1 + gx), ceil(g_ext.y1 + gy));
+}
+"""),
+ ("	if (!g_ext.on || g_ext.full || n == 0) return;\n	const u32* v;\n",
+  "	__typeof__(g_ext)* const cap = ext_cap_open(ctx);\n	if (cap == NULL || n == 0) return;\n	const u32* v;\n"),
+ ("	    || hairline_xform[(size_t) transform_id * 16 + 15] != 1.0f)\n	{\n		g_ext.full = 1;\n",
+  "	    || hairline_xform[(size_t) transform_id * 16 + 15] != 1.0f)\n	{\n		cap->full = 1;\n"),
+ ("			if (!isfinite(p[0]) || !isfinite(p[1])) { g_ext.full = 1; return; }\n", "			if (!isfinite(p[0]) || !isfinite(p[1])) { cap->full = 1; return; }\n"),
+ ("		filter_ext_add(x - m, y - m, x + m, y + m);\n", "		ext_cap_add(cap, x - m, y - m, x + m, y + m);\n"),
+ ("static void draw_in_box(WebGPURenderContext* ctx, const int box[4])\n{\n",
+  "static void draw_in_box(WebGPURenderContext* ctx, const int box[4])\n{\n	ext_cap_add(ext_cap_open(ctx), box[0], box[1], box[2], box[3]);\n"),
+ ("	child_layer_swap(ctx, level);\n	int saved_pad_request = ctx->filter_pad_request;\n",
+  "	child_layer_swap(ctx, level);\n	g_ext_child_opens = ctx->offscreen_depth;   // child_layer_open is raised after it\n	int saved_pad_request = ctx->filter_pad_request;\n"),
+ ("""	// A capture opened inside another one, and what is left of the outer one, keep
+	// the whole layer.
+	g_ext.full = ctx->offscreen_depth != 0 || g_ext_blind || !filter_bounds_on();
+	g_ext.empty = 1;
+	g_ext.on = 1;
+""", """	// A capture opened inside another one: begin_child_layer and begin_nested_filter have put the
+	// textures of the outer one aside. Any other wipes them, and no rect holds for the outer ones.
+	const int up = ctx->offscreen_depth;
+	if (up > 0 && !(ext_nest_on() && (g_ext_child_opens == up || ctx->child_layer_open == up))) ext_all_full();
+	g_ext_child_opens = 0;
+	g_ext.full = up >= 30 || g_ext_blind || !filter_bounds_on();
+	g_ext.empty = 1;
+	g_ext.on = 1;
+	if (up < 31) g_ext_cap[up + 1] = g_ext;
+"""),
  ("	g_ext.on = 0;\n	if (ctx->offscreen_depth > 0) ctx->offscreen_depth--;\n",
-  "	g_ext.on = 0;\n	if (ctx->offscreen_depth < 31 && g_ext_child[ctx->offscreen_depth]) g_ext.full = 1;\n	if (ctx->offscreen_depth > 0) ctx->offscreen_depth--;\n"),
+  "	if (ctx->offscreen_depth >= 1 && ctx->offscreen_depth <= 31) g_ext = g_ext_cap[ctx->offscreen_depth];\n	else g_ext.full = 1;\n	if (g_ext_blind) g_ext.full = 1;\n	g_ext.on = 0;\n	if (ctx->offscreen_depth > 0) ctx->offscreen_depth--;\n"),
+ ("	filter_ext_spoil();\n	if (params[0] != 0.0f || params[1] != 0.0f) g_ext.full = 1;   // no caller moves the layer\n",
+  "	if (params[0] != 0.0f || params[1] != 0.0f) g_ext.full = 1;   // no caller moves the layer\n	filter_ext_into(ctx, 1.0, 1.0);\n"),
+ ("	filter_ext_spoil();\n	const double gx = ceil(fabs((double) blur_off_x) * ctx->width) + 1.0, gy = ceil(fabs((double) blur_off_y) * ctx->height) + 1.0;\n",
+  "	const double gx = ceil(fabs((double) blur_off_x) * ctx->width) + 1.0, gy = ceil(fabs((double) blur_off_y) * ctx->height) + 1.0;\n	filter_ext_into(ctx, gx, gy);\n"),
+ # the masked object was closed last: where it has nothing, nothing is drawn
+ ("""	wgpuRenderPassEncoderSetPipeline(ctx->render_pass, ctx->alpha_mask_pipeline);
+	wgpuRenderPassEncoderSetBindGroup(ctx->render_pass, 0, bg, 0, NULL);
+	HQM_BIND(ctx->render_pass, 1, hqm_group(ctx));
+	wgpuRenderPassEncoderSetStencilReference(ctx->render_pass, ctx->mask_ref);
+	wgpuRenderPassEncoderDraw(ctx->render_pass, 6, 1, 0, 0);
+""", """	wgpuRenderPassEncoderSetPipeline(ctx->render_pass, ctx->alpha_mask_pipeline);
+	wgpuRenderPassEncoderSetBindGroup(ctx->render_pass, 0, bg, 0, NULL);
+	HQM_BIND(ctx->render_pass, 1, hqm_group(ctx));
+	wgpuRenderPassEncoderSetStencilReference(ctx->render_pass, ctx->mask_ref);
+	if (ext_cap_open(ctx) != NULL) ext_cap_open(ctx)->full = 1;
+	const int cut = ctx->offscreen_depth == 0 && ext_nest_on() && filter_ext_scissor(ctx, ctx->render_pass, 1.0, 1.0);
+	wgpuRenderPassEncoderDraw(ctx->render_pass, 6, 1, 0, 0);
+	if (cut) filter_ext_unscissor(ctx);
+"""),
+ # a turned layer: with filters its depths start again at 0; without, its own paint is not in the outer layer's px
+ ("	ctx->offscreen_depth++;\n	if (filters)\n	{\n		// The bitmap is a stage of its own.\n",
+  "	ctx->offscreen_depth++;\n	if (filters) memcpy(g_ext_cap_turned, g_ext_cap, sizeof(g_ext_cap));\n	else if (ctx->offscreen_depth <= 31) g_ext_cap[ctx->offscreen_depth].full = 1;\n	if (filters)\n	{\n		// The bitmap is a stage of its own.\n"),
+ ("	g_ext.full = 1;   // a capture inside the bitmap has replaced the rect\n",
+  "	g_ext.full = 1;   // a capture inside the bitmap has replaced the rect\n	if (g_turned.filters) memcpy(g_ext_cap, g_ext_cap_turned, sizeof(g_ext_cap));\n	if (!ext_nest_on() && ext_cap_open(ctx) != NULL) ext_cap_open(ctx)->full = 1;\n"),
+ ("	                        (double) filter_tex_h(ctx), q)) return;\n",
+  "	                        (double) filter_tex_h(ctx), q)) return;\n	ext_cap_add(ext_cap_open(ctx), q[12] - 1.0, q[13] - 1.0, q[14] + 1.0, q[15] + 1.0);   // its box in the target\n"),
  # A shape's right edge is the same for each of its fills: it was searched again for every one (flight: 3/4 of a slow frame).
  ("""	double right = -1.0e6;
 	for (u32 i = 0; i < n; i++)
@@ -186,7 +290,7 @@ static void pass_stop(WebGPURenderContext* ctx)
  # A finished shape that is drawn again keeps its place in the vertex buffer: the menu sent 8 MB of unchanged
  # points in every frame. HQS_HOME vertices at the front hold them; when that is full the next frame starts it again.
  ("#define DYN_VTX_START 262144u", "#define DYN_VTX_START 2097152u"),
- ("(edge_scan_on() ? 2097152u : 262144u)", "(edge_scan_on() ? 4194304u : 262144u)"),
+ ("(edge_scan_on() ? 2097152u : 262144u)", "4194304u"),   # the same without edge smoothing: at 262144 a full screen of text ran out and lost letters
  ("static int dyn_vtx_old_buf_n = 0;\n", """static int dyn_vtx_old_buf_n = 0;
 #define HQS_HOME 1048576u
 static u32 hqs_home_used = 0, hqs_home_gen = 1;

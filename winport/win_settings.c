@@ -1,6 +1,7 @@
 // settings.ini beside the program: the run-time switches as a file. It is written with the
 // defaults on the first start. A switch already set in the environment wins over the file.
 // Only the names and values listed here are taken; everything else in the file is ignored.
+// BBR_MONEY_BUTTON set in the environment also wins over the file's single shop rows.
 #include <windows.h>
 #include "win_files.h"
 #include <stdio.h>
@@ -18,11 +19,23 @@ static const Choice choices[] = {
 	{ "reset_workaround", "1", "BBR_FREEZE", NULL }, { "reset_workaround", "0", "BBR_FREEZE", "0" },
 	{ "vsync", "1", "BBR_VSYNC", NULL }, { "vsync", "0", "BBR_VSYNC", "0" },
 	{ "show_fps", "0", "BBR_FPS", NULL }, { "show_fps", "1", "BBR_FPS", "1" },
+	{ "debug_console", "0", "BBR_CONSOLE", NULL }, { "debug_console", "1", "BBR_CONSOLE", "1" },
 	{ "mute", "0", "BBR_MUTE", NULL }, { "mute", "1", "BBR_MUTE", "1" },
 	{ "skip_intro", "0", "BBR_NOINTRO", NULL }, { "skip_intro", "1", "BBR_NOINTRO", "1" },
 	{ "loading_bar", "1", "BBR_LOADBAR", NULL }, { "loading_bar", "0", "BBR_LOADBAR", "0" },
 	{ "quiet_crowd", "1", "BBR_QUIET_CROWD", NULL }, { "quiet_crowd", "0", "BBR_QUIET_CROWD", "0" },
 	{ "original_shop", "0", "BBR_MONEY_BUTTON", NULL }, { "original_shop", "1", "BBR_MONEY_BUTTON", "1" },
+	{ "money_buttons", "auto", "BBR_SHOW_MONEY", NULL }, { "money_buttons", "1", "BBR_SHOW_MONEY", "1" }, { "money_buttons", "0", "BBR_SHOW_MONEY", "0" },
+	{ "adult_swim_logo", "auto", "BBR_SHOW_ASLOGO", NULL }, { "adult_swim_logo", "1", "BBR_SHOW_ASLOGO", "1" }, { "adult_swim_logo", "0", "BBR_SHOW_ASLOGO", "0" },
+	{ "title_links", "auto", "BBR_SHOW_TITLE_LINKS", NULL }, { "title_links", "1", "BBR_SHOW_TITLE_LINKS", "1" }, { "title_links", "0", "BBR_SHOW_TITLE_LINKS", "0" },
+	{ "ending_links", "auto", "BBR_SHOW_ENDING_LINKS", NULL }, { "ending_links", "1", "BBR_SHOW_ENDING_LINKS", "1" }, { "ending_links", "0", "BBR_SHOW_ENDING_LINKS", "0" },
+	{ "ending_ad", "auto", "BBR_SHOW_ENDING_AD", NULL }, { "ending_ad", "1", "BBR_SHOW_ENDING_AD", "1" }, { "ending_ad", "0", "BBR_SHOW_ENDING_AD", "0" },
+	{ "social_rewards", "auto", "BBR_SOCIAL_REWARDS", NULL }, { "social_rewards", "1", "BBR_SOCIAL_REWARDS", "1" }, { "social_rewards", "0", "BBR_SOCIAL_REWARDS", "0" },
+	{ "popup_fix", "1", "BBR_POPUPFIX", NULL }, { "popup_fix", "0", "BBR_POPUPFIX", "0" },
+	{ "freeze_fix", "0", "BBR_FREEZEFIX", NULL }, { "freeze_fix", "1", "BBR_FREEZEFIX", "1" }, { "freeze_fix", "gl", "BBR_FREEZEFIX", "gl" },
+	{ "low_memory", "0", "BBR_LOWMEM", NULL }, { "low_memory", "1", "BBR_LOWMEM", "1" },
+	{ "low_graphics", "0", "BBR_LOWGFX", NULL }, { "low_graphics", "1", "BBR_LOWGFX", "1" },
+	{ "widescreen", "0", "BBR_WIDE", NULL }, { "widescreen", "1", "BBR_WIDE", "1" },
 };
 
 static const char defaults[] =
@@ -35,11 +48,31 @@ static const char defaults[] =
 	"reset_workaround = 1   ; experimental, for graphics driver resets; 0 = off\r\n"
 	"vsync = 1\r\n"
 	"show_fps = 0           ; 1 = print the frame rate to the log\r\n"
+	"debug_console = 0      ; 1 = show the window with the debug text when the game starts\r\n"
 	"mute = 0\r\n"
 	"skip_intro = 0\r\n"
 	"loading_bar = 1\r\n"
 	"quiet_crowd = 1        ; 0 = the crowd at its original volume\r\n"
-	"original_shop = 0      ; 1 = the shop without this port's changes\r\n";
+	"popup_fix = 1          ; popup text, the chubby gummy's arrow and other jumping pictures; 0 = the old way\r\n"
+	"; How often each flight song plays, in percent. auto on all four = as in Flash: 1 and 2 take turns.\r\n"
+	"song_1 = 33\r\n"
+	"song_2 = 33\r\n"
+	"song_3 = 33            ; the Flash game has it but never plays it\r\n"
+	"song_4 = 0             ; from the first Burrito Bison; the Flash game never plays it\r\n"
+	"original_shop = 0      ; 1 = all six below as the Flash game had them\r\n"
+	"; Each of these: 1 = as in the Flash game, 0 = this port's way, auto = follow original_shop.\r\n"
+	"money_buttons = auto   ; GET MORE MONEY! buttons; 0 = hidden\r\n"
+	"adult_swim_logo = auto ; the [adult swim] games button in the shop; 0 = hidden\r\n"
+	"title_links = auto     ; web and MORE GAMES buttons on the title screen; 0 = hidden\r\n"
+	"ending_links = auto    ; share and MORE GAMES buttons on the ending screen; 0 = hidden\r\n"
+	"ending_ad = auto       ; the advert box on the ending screen; 0 = hidden\r\n"
+	"social_rewards = auto  ; share reward buttons; 0 = stay in colour once used, 1 = grey out\r\n"
+	"\r\n"
+	"; New and not tested yet. 0 = off.\r\n"
+	"low_graphics = 0       ; 1 = no edge smoothing, glows, blurs or shadows, and gentler on the graphics chip\r\n"
+	"freeze_fix = 0         ; 1 or gl = two tries at the freeze\r\n"
+	"low_memory = 0         ; 1 = use less memory\r\n"
+	"widescreen = 0         ; 1 = wider picture (16:9)\r\n";
 
 static char* word(char* s)   // trimmed, lower case
 {
@@ -50,7 +83,8 @@ static char* word(char* s)   // trimmed, lower case
 	return s;
 }
 
-__attribute__((constructor)) static void settings_load(void)
+// Before every start-up reader of these switches (win_hidebox.c): those have no number, so they run after 102.
+__attribute__((constructor(102))) static void settings_load(void)
 {
 	static wchar_t path[1024];
 	const DWORD n = GetModuleFileNameW(NULL, path, 1000);
@@ -65,24 +99,84 @@ __attribute__((constructor)) static void settings_load(void)
 		if ((f = bbr_open(path, "wbx")) != NULL) { fputs(defaults, f); fclose(f); }
 		return;
 	}
+	const int all = getenv("BBR_MONEY_BUTTON") != NULL;   // set outside the file
 	char line[256];
 	for (int count = 0; count < 200 && fgets(line, sizeof(line), f) != NULL; count++)
 	{
-		if (!strchr(line, '\n') && !feof(f)) break;   // never parse a line fragment
-		char* rest = strchr(line, ';');
+		char* text = line;
+		if (count == 0 && strncmp(text, "\xEF\xBB\xBF", 3) == 0) text += 3;   // Notepad's UTF-8 mark
+		if (!strchr(line, '\n') && !feof(f))   // too long: drop the rest; take it only if a comment had begun
+		{
+			for (int c; (c = fgetc(f)) != EOF && c != '\n';) { }
+			if (!strchr(line, ';')) continue;
+		}
+		char* rest = strchr(text, ';');
 		if (rest != NULL) *rest = 0;
-		char* eq = strchr(line, '=');
+		char* eq = strchr(text, '=');
 		if (eq == NULL) continue;
 		*eq = 0;
-		const char* key = word(line);
+		const char* key = word(text);
 		const char* value = word(eq + 1);
+		if (strncmp(key, "song_", 5) == 0 && key[5] >= '1' && key[5] <= '4' && key[6] == 0)   // a percent, or auto
+		{
+			char env[] = "BBR_SONG1", number[4] = "";
+			env[8] = key[5];
+			const size_t n = strspn(value, "0123456789");
+			if (n > 0 && n < 4 && (value[n] == 0 || (value[n] == '%' && value[n + 1] == 0)) && getenv(env) == NULL)
+			{
+				memcpy(number, value, n);
+				_putenv_s(env, number);
+			}
+			continue;
+		}
 		for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); i++)
 		{
 			const Choice* c = &choices[i];
 			if (strcmp(key, c->key) != 0 || strcmp(value, c->value) != 0) continue;
-			if (c->set != NULL && getenv(c->env) == NULL) _putenv_s(c->env, c->set);
+			const int single = strncmp(c->env, "BBR_SHOW_", 9) == 0 || strcmp(c->env, "BBR_SOCIAL_REWARDS") == 0;
+			if (c->set != NULL && getenv(c->env) == NULL && !(all && single)) _putenv_s(c->env, c->set);
 			break;
 		}
 	}
 	fclose(f);
+	if (getenv("BBR_GPU") == NULL)   // the graphics froze here before (win_recover.c)
+	{
+		wcscpy(slash + 1, L"opengl-after-freeze.txt");
+		if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) _putenv_s("BBR_GPU", "gl");
+	}
+	const char* low = getenv("BBR_LOWGFX");
+	if (low != NULL && low[0] == '1')   // tools/patch_lowgfx.py says what each does
+	{
+		static const char* const set[][2] = { { "SWF_HIGH_SCAN", "0" }, { "BBR_NOGLOW", "1" }, { "BBR_WAIT", "1" },
+			{ "BBR_SPREAD_VERTS", "20000" }, { "BBR_SPREAD_WAIT", "1" } };
+		for (size_t i = 0; i < sizeof(set) / sizeof(set[0]); i++)
+			if (getenv(set[i][0]) == NULL) _putenv_s(set[i][0], set[i][1]);
+	}
+}
+
+// The program is linked as a window program, so Windows opens no console for it. debug_console = 1 opens one.
+// Output that already goes somewhere (a test's log file, a pipe) keeps going there.
+static int goes_somewhere(DWORD which)
+{
+	const HANDLE h = GetStdHandle(which);
+	return h != NULL && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN;
+}
+__attribute__((constructor(103))) static void console_open(void)   // after settings_load
+{
+	_set_error_mode(_OUT_TO_STDERR);   // a window program would show a box on abort, and wait for a click
+	const char* e = getenv("BBR_CONSOLE");
+	if (e == NULL || e[0] != '1') return;
+	const int out = goes_somewhere(STD_OUTPUT_HANDLE), err = goes_somewhere(STD_ERROR_HANDLE);
+	if ((out && err) || !AllocConsole()) return;
+	SetConsoleTitleW(L"Burrito Bison Revenge: debug text");
+	if (!out) freopen("CONOUT$", "w", stdout);
+	if (!err) freopen("CONOUT$", "w", stderr);
+	// a click in the console would select text, and the game would stop at its next line until a key is pressed
+	DWORD mode = 0;
+	const HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (in != INVALID_HANDLE_VALUE)
+	{
+		if (GetConsoleMode(in, &mode)) SetConsoleMode(in, (mode & ~(DWORD) ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS);
+		CloseHandle(in);
+	}
 }

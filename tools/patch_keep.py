@@ -11,7 +11,13 @@ sent, that is summed up with the data itself: vertices, bands, matrices, colours
 same sum as when these textures were last painted: the segment is left out. Anything that is not understood
 means the layer is painted, as before.
 
-BBR_KEEP=0 turns it off. BBR_KEEP_LOG=1 prints how many layers were painted and left out."""
+BBR_KEEP=0 turns it off. BBR_KEEP_LOG=1 prints how many layers were painted and left out.
+
+Bind groups of filter draws are kept too (group_*), by what they are made of, and handed out again: a layer that
+is left out still asks for all of its groups. What has an id here (views, buffers) counts by id, never by address.
+Layouts and samplers have none: their groups are dropped before they are released, so an address is never old.
+Letting go of a view, buffer, layout or sampler drops its groups at once, so no old texture is held.
+BBR_GROUPS=0 makes every group anew, as before. BBR_SUMS=0 sums up the same mesh again for each draw of a frame."""
 
 TAPE = r"""
 // --- The tape: a layer's commands, kept until it is known whether they have to run (tools/patch_keep.py) ---
@@ -172,8 +178,8 @@ typedef struct { const void** key; u32* val; u32 cap, n; } KeepMap;      // poin
 typedef struct { u32 x, y, mip, w, h, lw, lh; uint64_t base, sum; } KeepSpot;
 typedef struct { uint64_t gpu; u32 n; KeepSpot spot[KEEP_SPOTS]; } KeepUnit;   // what one layer, row or buffer holds
 typedef struct { uint64_t id, gpu, seg; int set; u32 w, h, depth, units; KeepUnit* unit; } KeepTex;
-typedef struct { uint64_t id; u32 tex; } KeepView;
-typedef struct { uint64_t id; KeepUnit unit; } KeepBuf;
+typedef struct { uint64_t id, own; u32 tex, kept; } KeepView;     // id: its texture's. own: its own. kept: how many kept groups use it
+typedef struct { uint64_t id; u32 kept; KeepUnit unit; } KeepBuf;
 typedef struct { WGPUBuffer buf; uint64_t off, size, id; const void* sampler; u32 tex; int is_tex; } KeepEntry;
 typedef struct { u32 n; int wide; WGPUBuffer first; KeepEntry e[KEEP_ENTRIES]; } KeepGroup;
 enum { KEEP_DRAW, KEEP_BYTES, KEEP_TEX, KEEP_BUF };
@@ -278,11 +284,166 @@ static WGPUTexture keep_new_tex(WGPUDevice dev, const WGPUTextureDescriptor* d)
 	return t;
 }
 
+// --- Bind groups that are used again ---
+#define GROUP_MAX 1024      // then the ones not used for GROUP_OLD frames go; all of them if that makes too little room
+#define GROUP_OLD 8
+#define GROUP_PARTS 5       // the filters' groups. The big ones are made once and kept by the renderer itself
+typedef struct { uint64_t view, buf, off, size; const void* sampler; u32 binding, view_at, buf_at, zero; } GroupPart;
+typedef struct { WGPUBindGroup g; const void* layout; uint64_t h; u32 n, used; int next; GroupPart part[GROUP_PARTS]; } GroupKept;
+static struct
+{
+	int on, n, free, top;                        // on: -1 = not asked yet. free: first empty place, + 1. top: none is used from here on
+	int head[GROUP_MAX];                         // by h: first place, + 1
+	GroupKept* all;
+	u32 hits, made, dropped, other;              // for BBR_KEEP_LOG. other: not of a kind that is kept
+} g_group = { -1 };
+
+static int group_on(void)
+{
+	if (g_group.on < 0)
+	{
+		g_group.on = !(getenv("BBR_GROUPS") != NULL && atoi(getenv("BBR_GROUPS")) == 0) && hand_env("BBR_SPLIT") == 0;
+		if (g_group.on) g_group.all = (GroupKept*) calloc(GROUP_MAX, sizeof(*g_group.all));
+		if (g_group.all == NULL) g_group.on = 0;
+		for (int i = 0; g_group.on && i < GROUP_MAX; i++) g_group.all[i].next = i + 1 < GROUP_MAX ? i + 2 : 0;
+		g_group.free = g_group.on;
+	}
+	return g_group.on;
+}
+
+static void group_drop(int i)
+{
+	GroupKept* k = &g_group.all[i];
+	int* at = &g_group.head[k->h % GROUP_MAX];
+	while (*at != i + 1) at = &g_group.all[*at - 1].next;
+	*at = k->next;
+	for (u32 j = 0; j < k->n; j++)
+	{
+		if (k->part[j].view_at != 0) keep_view[k->part[j].view_at].kept--;
+		if (k->part[j].buf_at != 0) keep_buf[k->part[j].buf_at].kept--;
+	}
+	const WGPUBindGroup g = k->g;
+	memset(k, 0, sizeof(*k));
+	k->next = g_group.free; g_group.free = i + 1;
+	if (--g_group.n == 0) g_group.top = 0;
+	g_group.dropped++;
+	rp_group_release(g);
+}
+
+// Drops the groups that hold this view, this buffer (places, 0 = none), or have this layout or sampler.
+static void group_drop_with(u32 view, u32 buf, const void* other)
+{
+	for (int i = 0; i < g_group.top; i++)
+	{
+		const GroupKept* k = &g_group.all[i];
+		if (k->g == NULL) continue;
+		if ((view != 0 && keep_view[view].kept == 0) || (buf != 0 && keep_buf[buf].kept == 0)) return;   // that was the last one
+		int hit = other != NULL && k->layout == other;
+		for (u32 j = 0; j < k->n && !hit; j++)
+			hit = (view != 0 && k->part[j].view_at == view) || (buf != 0 && k->part[j].buf_at == buf) || (other != NULL && k->part[j].sampler == other);
+		if (hit) group_drop(i);
+	}
+}
+
+static void group_make_room(void)
+{
+	if (g_group.free != 0) return;
+	for (int i = 0; i < GROUP_MAX; i++)
+		if (g_group.all[i].g != NULL && g_up_frame - g_group.all[i].used > GROUP_OLD) group_drop(i);
+	if (g_group.n <= GROUP_MAX * 3 / 4) return;
+	for (int i = 0; i < GROUP_MAX; i++)
+		if (g_group.all[i].g != NULL) group_drop(i);
+}
+
+// What d is made of. 0 = not a kind that is kept, or something in it is not known here.
+static int group_read(GroupKept* k, const WGPUBindGroupDescriptor* d)
+{
+	int views = 0;
+	memset(k, 0, sizeof(*k));
+	if (d->nextInChain != NULL || d->entryCount == 0 || d->entryCount > GROUP_PARTS) return 0;
+	k->layout = d->layout; k->n = (u32) d->entryCount;
+	for (u32 i = 0; i < k->n; i++)
+	{
+		const WGPUBindGroupEntry* s = &d->entries[i];
+		GroupPart* p = &k->part[i];
+		if (s->nextInChain != NULL) return 0;
+		p->binding = s->binding; p->sampler = s->sampler;
+		if (s->textureView != NULL)
+		{
+			p->view_at = keep_find(&keep_view_at, s->textureView, 0);
+			if (p->view_at == 0 || keep_view[p->view_at].id == 0 || keep_view[p->view_at].own == 0) return 0;   // the window's own picture
+			p->view = keep_view[p->view_at].own;
+			views++;
+		}
+		if (s->buffer != NULL)
+		{
+			p->buf_at = keep_find(&keep_buf_at, s->buffer, 0);
+			if (p->buf_at == 0 || keep_buf[p->buf_at].id == 0) return 0;
+			p->buf = keep_buf[p->buf_at].id; p->off = s->offset; p->size = s->size;
+		}
+	}
+	k->h = keep_sum((uint64_t) (uintptr_t) k->layout, k->part, k->n * sizeof(k->part[0]));
+	return views != 0;
+}
+
+static WGPUBindGroup group_find(const GroupKept* k)
+{
+	for (int i = g_group.head[k->h % GROUP_MAX]; i != 0; i = g_group.all[i - 1].next)
+	{
+		GroupKept* c = &g_group.all[i - 1];
+		if (c->h != k->h || c->layout != k->layout || c->n != k->n || memcmp(c->part, k->part, k->n * sizeof(k->part[0])) != 0) continue;
+		c->used = g_up_frame;
+		return c->g;
+	}
+	return NULL;
+}
+
+static void group_put(GroupKept* k, WGPUBindGroup g)
+{
+	group_make_room();
+	const int i = g_group.free - 1;
+	int* head = &g_group.head[k->h % GROUP_MAX];
+	g_group.free = g_group.all[i].next;
+	k->g = g; k->used = g_up_frame; k->next = *head;
+	g_group.all[i] = *k;
+	*head = i + 1;
+	g_group.n++;
+	if (i >= g_group.top) g_group.top = i + 1;
+	for (u32 j = 0; j < k->n; j++)
+	{
+		if (k->part[j].view_at != 0) keep_view[k->part[j].view_at].kept++;
+		if (k->part[j].buf_at != 0) keep_buf[k->part[j].buf_at].kept++;
+	}
+	wgpuBindGroupAddRef(g);
+}
+
+static void keep_drop_view(WGPUTextureView v)
+{
+	const u32 at = keep_find(&keep_view_at, v, 0);
+	if (at != 0)
+	{
+		if (keep_view[at].kept != 0) group_drop_with(at, 0, NULL);
+		keep_view[at].own = 0;
+	}
+	wgpuTextureViewRelease(v);
+}
+static void keep_drop_buf_groups(WGPUBuffer b)
+{
+	const u32 at = keep_find(&keep_buf_at, b, 0);
+	if (at != 0 && keep_buf[at].kept != 0) group_drop_with(0, at, NULL);
+}
+static void keep_drop_buf(WGPUBuffer b) { keep_drop_buf_groups(b); wgpuBufferRelease(b); }
+static void keep_end_buf(WGPUBuffer b) { keep_drop_buf_groups(b); wgpuBufferDestroy(b); }
+static void keep_drop_layout(WGPUBindGroupLayout l) { if (l != NULL) group_drop_with(0, 0, l); wgpuBindGroupLayoutRelease(l); }
+static void keep_drop_sampler(WGPUSampler x) { if (x != NULL) group_drop_with(0, 0, x); wgpuSamplerRelease(x); }
+
 static WGPUTextureView keep_new_view(WGPUTexture t, const WGPUTextureViewDescriptor* d)
 {
 	const WGPUTextureView v = wgpuTextureCreateView(t, d);
 	const u32 at = keep_make(&keep_view_at, v, (void**) &keep_view, sizeof(*keep_view));
 	if (at == 0) return v;
+	if (keep_view[at].kept != 0) group_drop_with(at, 0, NULL);   // let go of behind our back
+	keep_view[at].own = ++keep_stamp;
 	const u32 k = keep_find(&keep_tex_at, t, 0);
 	keep_view[at].tex = k;                       // 0: made elsewhere (the window's own picture)
 	keep_view[at].id = k ? keep_tex[k].id : 0;
@@ -294,6 +455,7 @@ static WGPUBuffer keep_new_buf(WGPUDevice dev, const WGPUBufferDescriptor* d)
 	const WGPUBuffer b = wgpuDeviceCreateBuffer(dev, d);
 	const u32 at = keep_make(&keep_buf_at, b, (void**) &keep_buf, sizeof(*keep_buf));
 	if (at == 0) return b;
+	if (keep_buf[at].kept != 0) group_drop_with(0, at, NULL);
 	memset(&keep_buf[at], 0, sizeof(*keep_buf));
 	keep_buf[at].id = ++keep_stamp;
 	return b;
@@ -301,6 +463,15 @@ static WGPUBuffer keep_new_buf(WGPUDevice dev, const WGPUBufferDescriptor* d)
 
 static WGPUBindGroup keep_new_group(WGPUDevice dev, const WGPUBindGroupDescriptor* d)
 {
+	GroupKept made;
+	const int keeps = group_on() && !g_keep.broken && group_read(&made, d);
+	if (keeps)
+	{
+		const WGPUBindGroup old = group_find(&made);     // what keep_group says of it still holds: the same ids
+		if (old != NULL) { g_group.hits++; wgpuBindGroupAddRef(old); return old; }
+		g_group.made++;
+	}
+	else g_group.other++;
 	const WGPUBindGroup g = wgpuDeviceCreateBindGroup(dev, d);
 	const u32 at = keep_make(&keep_group_at, g, (void**) &keep_group, sizeof(*keep_group));
 	if (at == 0) return g;
@@ -319,6 +490,7 @@ static WGPUBindGroup keep_new_group(WGPUDevice dev, const WGPUBindGroupDescripto
 		const u32 v = keep_find(&keep_view_at, s->textureView, 0);
 		if (v != 0) { e->tex = keep_view[v].tex; e->id = keep_view[v].id; }
 	}
+	if (keeps) group_put(&made, g);
 	return g;
 }
 
@@ -642,12 +814,12 @@ static int keep_paint(const WebGPURenderContext* ctx, uint64_t* h, u32 type, u32
 	return 1;
 }
 
-static int keep_shape(const WebGPURenderContext* ctx, uint64_t* out, u32 first, u32 n, u32 instance)
+// The mesh itself and what its colours, bands and pictures read. 0 = something is not known.
+static uint64_t keep_mesh_sum(const WebGPURenderContext* ctx, u32 first, u32 n)
 {
-	uint64_t h = *out;
+	uint64_t h = 1;
 	const u32* v = keep_vertices(ctx, first, n);
-	if (v == NULL || !keep_row(&h, g_keep.xform, (size_t) (instance & 0xFFFFu) * 64, 64)
-	    || !keep_row(&h, g_keep.cxform, (size_t) (instance >> 16) * 80, 80)) return 0;
+	if (v == NULL) return 0;
 	u32 last_type = ~0u, last_y = 0, head = ~0u;
 	for (u32 i = 0; i < n; i++, v += 4)
 	{
@@ -685,7 +857,30 @@ static int keep_shape(const WebGPURenderContext* ctx, uint64_t* out, u32 first, 
 		last_type = type; last_y = y;
 		if (!keep_paint(ctx, &h, type, y)) return 0;
 	}
-	*out = h;
+	return h != 0 ? h : 1;
+}
+
+// A glow draws the same mesh several times a frame. All the sums of one keep_take see the same data (nothing is
+// written while it runs), so a mesh is summed up once there.
+#define MESH_SUMS 1024
+static struct { u32 first, n, take; uint64_t sum; } mesh_sum[MESH_SUMS];
+static u32 mesh_take = 0, mesh_again = 0;
+static int mesh_on = -1;
+
+static int keep_shape(const WebGPURenderContext* ctx, uint64_t* out, u32 first, u32 n, u32 instance)
+{
+	uint64_t h = *out, sum;
+	if (!keep_row(&h, g_keep.xform, (size_t) (instance & 0xFFFFu) * 64, 64)
+	    || !keep_row(&h, g_keep.cxform, (size_t) (instance >> 16) * 80, 80)) return 0;
+	__typeof__(mesh_sum[0])* m = &mesh_sum[keep_mix(n, first) % MESH_SUMS];
+	if (mesh_on && m->take == mesh_take && m->first == first && m->n == n) { sum = m->sum; mesh_again++; }
+	else
+	{
+		sum = keep_mesh_sum(ctx, first, n);
+		m->first = first; m->n = n; m->take = mesh_take; m->sum = sum;
+	}
+	if (sum == 0) return 0;
+	*out = keep_mix(h, sum);
 	return 1;
 }
 
@@ -727,6 +922,8 @@ static size_t keep_take(WebGPURenderContext* ctx, WGPUCommandBuffer* out, size_t
 	g_keep.xform = up_find(ctx->xform_buffer); g_keep.color = up_find(ctx->color_buffer);
 	g_keep.inv = up_find(ctx->inv_mat_buffer); g_keep.sizes = up_find(ctx->bitmap_sizes_buffer);
 	g_keep.cxform = up_find(ctx->cxform_buffer); g_keep.vertex = up_find(ctx->vertex_buffer);
+	if (mesh_on < 0) mesh_on = !(getenv("BBR_SUMS") != NULL && atoi(getenv("BBR_SUMS")) == 0);
+	if (++mesh_take == 0) { memset(mesh_sum, 0, sizeof(mesh_sum)); mesh_take = 1; }
 	for (int i = 0; i < g_keep.n; i++)
 	{
 		KeepSeg* s = &g_keep.seg[i];
@@ -760,7 +957,10 @@ static size_t keep_take(WebGPURenderContext* ctx, WGPUCommandBuffer* out, size_t
 	{
 		fprintf(stderr, "keep: %u layers painted (%u not understood), %u left out, %u escapes\n",
 		        g_keep.painted, g_keep.forced, g_keep.left, g_keep.escapes);
+		fprintf(stderr, "keep: bind groups %u used again, %u made, %u dropped, %u of another kind, %d kept; %u meshes not summed again\n",
+		        g_group.hits, g_group.made, g_group.dropped, g_group.other, g_group.n, mesh_again);
 		g_keep.painted = g_keep.forced = g_keep.left = g_keep.escapes = 0;
+		g_group.hits = g_group.made = g_group.dropped = g_group.other = mesh_again = 0;
 	}
 	return n;
 }
@@ -776,6 +976,10 @@ static size_t keep_take(WebGPURenderContext* ctx, WGPUCommandBuffer* out, size_t
 #define wgpuRenderPassEncoderSetViewport(p, x, y, w, h, a, b) \
 	do { keep_note_port(x, y, w, h, a, b); tape_port(p, x, y, w, h, a, b); } while (0)
 #define wgpuRenderPassEncoderRelease(p) tape_release(p)
+#define wgpuBufferRelease(b) keep_drop_buf(b)
+#define wgpuBufferDestroy(b) keep_end_buf(b)
+#define wgpuBindGroupLayoutRelease(l) keep_drop_layout(l)
+#define wgpuSamplerRelease(x) keep_drop_sampler(x)
 """
 
 STEPS = [
@@ -802,6 +1006,9 @@ STEPS = [
      "\tkeep_note_copy(e, from, to, size);\n\ttape_copy(e, from, to, size);\n"),
     ("#define wgpuBindGroupRelease(g) rp_group_release(g)\n",
      "#define wgpuBindGroupRelease(g) rp_group_release(g)\n" + BODY),
+    # a view that goes takes its bind groups along (this name is already taken by patch_win.py)
+    ("#define wgpuTextureViewRelease(...) (win_dred_check(), wgpuTextureViewRelease(__VA_ARGS__))\n",
+     "#define wgpuTextureViewRelease(...) (win_dred_check(), keep_drop_view(__VA_ARGS__))\n"),
     # a segment for each time the stage is parked
     ("\t    || g_pass_view != NULL || g_nested_filter_level >= 0 || turned_layer_open()) return 0;\n\trp_on(ctx->render_pass);\n",
      "\t    || g_pass_view != NULL || g_nested_filter_level >= 0 || turned_layer_open() || !keep_can_open()) return 0;\n"

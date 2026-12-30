@@ -3,7 +3,13 @@ picture, which looks like the driver showing an image it has not finished (the c
 A safeguard: a heavy frame is waited for before it is shown. A light frame is not touched.
 Runs on render_webgpu.c after patch_spread.apply (it reads that patch's counters).
 
-BBR_SCRAMBLE=0 turns it off. It is not BBR_WAIT=1, which waits for every frame."""
+On OpenGL that wait is not needed: wgpu draws, copies to the window and swaps in one OpenGL context, and the driver
+runs those in the order given, so an unfinished picture cannot be shown. There each frame waits for the one BEFORE it
+instead: the chip draws one frame while the processor makes the next, and no more than two are ever queued.
+Vulkan and DX12 keep the old wait.
+
+BBR_AHEAD=0     the old wait on OpenGL too.
+BBR_SCRAMBLE=0  no wait of either kind. It is not BBR_WAIT=1, which waits for every frame."""
 
 # Half of what patch_spread cuts at. Not measured: they only say which frames are waited for.
 KB, VERTS = 1024, 131072
@@ -19,10 +25,41 @@ STEPS = [
 
 END = """
 // --- The scrambled squares (tools/patch_scramble.py) ---
+static volatile unsigned bbr_ahead_done;   // the newest frame the chip has finished
+static void bbr_ahead_finished(WGPUQueueWorkDoneStatus status, WGPUStringView message, void* frame, void* unused)
+{
+	(void) status; (void) message; (void) unused;
+	const unsigned f = (unsigned) (uintptr_t) frame;
+	if ((int) (f - bbr_ahead_done) > 0) bbr_ahead_done = f;
+}
+
+// OpenGL: called between a frame's last submit and its present. Asks and sleeps, because a blocking
+// wgpuDevicePoll ends the program when OpenGL takes over 2.1 s. Going on early is safe for the picture.
+static void bbr_ahead_wait(WebGPURenderContext* ctx)
+{
+	static unsigned frame;
+	WGPUQueueWorkDoneCallbackInfo done = {0};
+	done.mode = WGPUCallbackMode_AllowSpontaneous;
+	done.callback = bbr_ahead_finished; done.userdata1 = (void*) (uintptr_t) ++frame;
+	wgpuQueueOnSubmittedWorkDone(ctx->queue, done);
+	const double from = emscripten_get_now();
+	while ((int) (bbr_ahead_done - (frame - 1)) < 0)
+	{
+		wgpuDevicePoll(ctx->device, 0, NULL);
+		if ((int) (bbr_ahead_done - (frame - 1)) >= 0 || emscripten_get_now() - from > 2000) break;
+		SDL_Delay(1);
+	}
+}
+
 static void bbr_scramble_wait(WebGPURenderContext* ctx)
 {
-	static int on = -1;
-	if (on < 0) { const char* e = getenv("BBR_SCRAMBLE"); on = e == NULL || atoi(e) != 0; }
+	static int on = -1, ahead;
+	if (on < 0)
+	{
+		const char* e = getenv("BBR_SCRAMBLE"); on = e == NULL || atoi(e) != 0;
+		e = getenv("BBR_AHEAD"); ahead = e == NULL || atoi(e) != 0;
+	}
+	if (on && ahead && g_win_gl) { bbr_ahead_wait(ctx); return; }
 	// the counters still hold this frame: the next one's start clears them
 	if (on && (bbr_spread_cuts != 0 || ((bbr_spread_all_up + bbr_spread_up) >> 10) >= BBR_KB
 	           || bbr_spread_all_drawn + bbr_spread_drawn >= BBR_VERTS))

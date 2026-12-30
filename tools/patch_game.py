@@ -75,6 +75,32 @@ for rel in patch_shop.FILES:   # no GET MORE MONEY in the shop, share buttons ke
     t = patch_shop.apply(rel, s)
     if t == s: print("already patched:", rel); continue
     f.write_text(t, encoding="utf-8", newline="\n"); print("patched:", rel)
+patch("RecompiledABC/abc378_methods_0.c", [   # MainChar.throwMe: which song this flight (winport/win_songs.c)
+    ("""292, &__ic); }
+\t// 4: IfFalse -> 11
+\tsp--; if (!avm2_to_boolean_fast(stk[sp])) goto op_11;
+\t// 5: FindPropStrict mn[128] sound::SoundManager
+""", """292, &__ic); }
+\t// 4: IfFalse -> 11
+\textern int bbr_song_pick(void);
+\tconst int bbr_song = bbr_song_pick();   // BBR-SONG: -1 the game chooses
+\tsp--; if (bbr_song < 0 ? !avm2_to_boolean_fast(stk[sp]) : bbr_song != 0) goto op_11;
+\t// 5: FindPropStrict mn[128] sound::SoundManager
+"""),
+    ("""\t// 17: IfFalse -> 24
+\tsp--; if (!avm2_to_boolean_fast(stk[sp])) goto op_24;
+\t// 18: FindPropStrict mn[128] sound::SoundManager
+""", """\t// 17: IfFalse -> 24
+\tsp--; if (bbr_song < 0 ? !avm2_to_boolean_fast(stk[sp]) : bbr_song >= 2) goto op_24;   // BBR-SONG
+\t// 18: FindPropStrict mn[128] sound::SoundManager
+""")], "BBR-SONG")
+patch("RecompiledABC/abc378_methods_0.c", [   # song 4
+    ("""\tstk[sp++] = avm2_string(&act->file->data->strings[385]);
+\t// 27: CallProperty mn[293] registerBGM, args=1
+""", """\tstk[sp++] = avm2_string(bbr_song == 3 ? avm2_string_from_literal(act->ctx, "music32") : &act->file->data->strings[385]);   // BBR-4SONG
+\t// 27: CallProperty mn[293] registerBGM, args=1
+""")], "BBR-4SONG")
+import patch_wide_game; patch_wide_game.apply_game(patch)   # BBR_WIDE: the arena's stands
 if silent:
     H ="\tavm2_setup_locals(loc, 6, act, 28);\n"
     patch("RecompiledABC/abc12_methods.c", [(H, H + "\treturn avm2_null(); // BBR-SILENT\n")], "BBR-SILENT")

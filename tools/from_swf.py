@@ -122,7 +122,7 @@ def tidy():
         return
     print("Removing build files (set BBR_KEEP=1 to keep them)", flush=True)
     for d in ("build/game", "build/movies", "build/tables-orig", "build/win/obj", "build/win/packed",
-              "build/win/patched", "build/win/movies", "build/win/inc", "wintools", "recompiler"):
+              "build/win/patched", "build/win/movies", "build/win/dedup", "build/win/inc", "wintools", "recompiler"):
         shutil.rmtree(deps.local(ROOT / d), ignore_errors=True)
 
 

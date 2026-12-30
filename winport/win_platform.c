@@ -252,7 +252,14 @@ void win_loading(const WGPUSurfaceConfiguration* cfg, WGPUSurface surface, WGPUQ
 {
 	static Uint64 since;   // one start-up may call this more than once: the bar and its delay carry on
 	if (since == 0) since = SDL_GetTicks();
-	if (g_win_gl) { work(arg); SDL_PumpEvents(); return; }   // OpenGL has one context: a second thread waits on it until wgpu gives up
+	if (g_win_gl)   // OpenGL has one context: a second thread waits on it until wgpu gives up
+	{
+		SDL_SetAtomicInt(&load_running, 1);
+		work(arg);
+		SDL_SetAtomicInt(&load_running, 0);
+		SDL_PumpEvents();
+		return;
+	}
 	const WGPURenderPipeline bar = bar_pipeline(cfg->device, cfg->format);
 	load_work = work;
 	SDL_SetAtomicInt(&load_running, 1);
@@ -291,6 +298,8 @@ static char cache_dir[MAX_PATH];
 typedef struct { unsigned long long a, b; } Key;
 typedef struct { char magic[8]; Key key; unsigned long long size, check; } CacheHead;
 static const char cache_magic[8] = { 'B', 'B', 'R', 'F', 'X', 'C', '0', '1' };
+static int keep_shaders;   // BBR_SHADER_CACHE
+static const char gl_magic[8] = { 'B', 'B', 'R', 'G', 'L', 'P', '0', '1' };
 
 static void mix(Key* k, const void* data, size_t n)
 {
@@ -330,13 +339,12 @@ static int cache_read(const char* path, Key key, ID3DBlob** out)
 }
 
 // written under another name and then renamed, so a game closed half way leaves no half file behind
-static void cache_write(const char* path, Key key, ID3DBlob* blob)
+static void cache_put(const char* path, const char* magic, Key key, const void* p, size_t size)
 {
-	const void* p = blob->lpVtbl->GetBufferPointer(blob);
 	CacheHead h;
-	memcpy(h.magic, cache_magic, 8);
+	memcpy(h.magic, magic, 8);
 	h.key = key;
-	h.size = blob->lpVtbl->GetBufferSize(blob);
+	h.size = size;
 	h.check = check_of(p, (size_t) h.size);
 	char tmp[MAX_PATH + 80];
 	int written = snprintf(tmp, sizeof(tmp), "%s.%lu.tmp", path, GetCurrentProcessId());
@@ -376,7 +384,7 @@ static HRESULT WINAPI cached_compile(LPCVOID data, SIZE_T size, LPCSTR name, con
 	const ULONGLONG t0 = GetTickCount64();
 	const HRESULT r = real_compile(data, size, name, macros, include, entry, target, flags1, flags2, code, errors);
 	fprintf(stderr, "[fxc] %s %s: %llu ms\n", target ? target : "", entry ? entry : "", GetTickCount64() - t0);
-	if (r == S_OK && *code != NULL) cache_write(path, key, *code);
+	if (r == S_OK && *code != NULL) cache_put(path, cache_magic, key, (*code)->lpVtbl->GetBufferPointer(*code), (*code)->lpVtbl->GetBufferSize(*code));
 	return r;
 }
 
@@ -445,7 +453,471 @@ static HRESULT WINAPI hooked_create_device(IUnknown* adapter, D3D_FEATURE_LEVEL 
 	return r;
 }
 
-static int keep_shaders;
+// --- OpenGL: one copy of the window less, and fewer changes of context ------------------------------
+// 1. wgpu shows a picture by copying its own window buffer to the real one (glBlitFramebuffer). Ours is made in a
+// texture (win_gl_begin), so it was first drawn into that buffer: two copies of the whole window. Now the copy
+// reads our texture. The first picture after the texture is made still goes the old way, and is what finds out
+// whether the driver can read the texture like that. BBR_GL_DIRECT=0 turns this off.
+// 2. wgpu makes its context current and then not current around every small job, and Windows has the driver hand
+// over its work each time. After loading only the thread that draws uses OpenGL, so it keeps the context.
+// Showing the picture needs the window's own context setting and changes it as before. BBR_GL_HOLD=0 turns this off.
+static PROC (WINAPI *real_wgl)(LPCSTR);
+static BOOL (WINAPI *real_make_current)(HDC, HGLRC);
+static BOOL (WINAPI *real_delete_context)(HGLRC);
+static void (WINAPI *gl_storage)(unsigned, int, unsigned, int, int);
+static void (WINAPI *gl_blit)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+static void (WINAPI *gl_bind_fb)(unsigned, unsigned);
+static void (WINAPI *gl_disable)(unsigned);
+static int gl_watch_w, gl_watch_h, gl_frame, gl_frame_w, gl_frame_h;   // the frame's texture: its OpenGL name
+static int gl_direct, gl_presenting;
+static unsigned gl_fb;
+
+static int env_on(const char* name) { const char* e = getenv(name); return e == NULL || e[0] != '0'; }
+
+void win_gl_watch(int w, int h)   // before the frame's texture is made; 0, 0: after
+{
+	if (w != 0) { gl_direct = 0; gl_frame = 0; }
+	gl_watch_w = w; gl_watch_h = h;
+}
+int win_gl_direct(void) { return gl_direct; }   // the next copy to the window reads the frame's texture
+
+static void WINAPI on_storage(unsigned target, int levels, unsigned format, int w, int h)
+{
+	gl_storage(target, levels, format, w, h);
+	if (gl_watch_w == 0 || target != 0x0DE1 || w != gl_watch_w || h != gl_watch_h) return;   // GL_TEXTURE_2D
+	void (WINAPI *integer)(unsigned, int*) = (void*) GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetIntegerv");
+	if (integer == NULL) return;
+	integer(0x8069, &gl_frame);   // GL_TEXTURE_BINDING_2D
+	gl_frame_w = w; gl_frame_h = h;
+}
+static void WINAPI on_blit(int x0, int y0, int x1, int y1, int a, int b, int c, int d, unsigned mask, unsigned filter)
+{
+	// upside down and the whole window: the copy that shows the picture
+	if (gl_presenting && gl_frame != 0 && x0 == 0 && y1 == 0 && x1 == gl_frame_w && y0 == gl_frame_h)
+	{
+		if (gl_direct)
+		{
+			gl_bind_fb(0x8CA8, gl_fb);   // GL_READ_FRAMEBUFFER; wgpu unbinds it afterwards
+			gl_disable(0x0C11);   // GL_SCISSOR_TEST: the picture's last pass can leave one, and it would cut the copy off
+		}
+		else
+		{
+			void (WINAPI *integer)(unsigned, int*) = (void*) GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetIntegerv");
+			void (WINAPI *make)(int, unsigned*) = (void*) real_wgl("glGenFramebuffers");
+			void (WINAPI *attach)(unsigned, unsigned, unsigned, unsigned, int) = (void*) real_wgl("glFramebufferTexture2D");
+			unsigned (WINAPI *status)(unsigned) = (void*) real_wgl("glCheckFramebufferStatus");
+			gl_bind_fb = (void*) real_wgl("glBindFramebuffer");
+			gl_disable = (void*) GetProcAddress(GetModuleHandleA("opengl32.dll"), "glDisable");
+			int was = 0;
+			if (integer && make && attach && status && gl_bind_fb && gl_disable)
+			{
+				integer(0x8CAA, &was);   // GL_READ_FRAMEBUFFER_BINDING
+				if (gl_fb == 0) make(1, &gl_fb);
+				gl_bind_fb(0x8CA8, gl_fb);
+				attach(0x8CA8, 0x8CE0, 0x0DE1, (unsigned) gl_frame, 0);   // GL_COLOR_ATTACHMENT0
+				gl_direct = status(0x8CA8) == 0x8CD5;   // GL_FRAMEBUFFER_COMPLETE
+				gl_bind_fb(0x8CA8, (unsigned) was);
+			}
+			if (!gl_direct) gl_frame = 0;   // not asked again
+		}
+	}
+	gl_blit(x0, y0, x1, y1, a, b, c, d, mask, filter);
+}
+
+static DWORD gl_hold;       // the thread that keeps the context; 0: none
+static HDC gl_home, at_dc;  // wgpu's own hidden window; where the context is now
+static HGLRC at_rc;
+static BOOL WINAPI on_make_current(HDC dc, HGLRC rc)
+{
+	if (gl_hold == 0) { if (rc != NULL && !gl_presenting) gl_home = dc; return real_make_current(dc, rc); }
+	if (GetCurrentThreadId() != gl_hold) return real_make_current(dc, rc);
+	if (rc == NULL && at_rc != NULL && at_dc == gl_home) return TRUE;
+	if (rc != NULL && rc == at_rc && dc == at_dc) return TRUE;
+	const BOOL ok = real_make_current(dc, rc);
+	at_dc = ok ? dc : NULL; at_rc = ok ? rc : NULL;
+	return ok;
+}
+static BOOL WINAPI on_delete_context(HGLRC rc)
+{
+	gl_hold = 0; at_dc = NULL; at_rc = NULL;
+	return real_delete_context(rc);
+}
+
+// Round the call that shows the picture, and after the last work of a picture is handed over (tools/patch_warm.py).
+double win_present_ms, win_chip_ms;   // showing it; waiting before that for the chip to finish an earlier one
+static double present_from, sent_at;
+void win_sent(void) { sent_at = emscripten_get_now(); }
+void win_present_start(void)
+{
+	present_from = emscripten_get_now();
+	if (sent_at > 0) win_chip_ms += present_from - sent_at;
+	sent_at = 0;
+	gl_presenting = 1;
+}
+void win_present_end(void) { gl_presenting = 0; win_present_ms += emscripten_get_now() - present_from; }
+
+// --- Vulkan: finished pipelines are kept ----------------------------------------
+// wgpu makes its pipelines without a VkPipelineCache, so only the driver's own store, if it has one, helps the next
+// start. Here they all go through one, whose contents are read from shader-cache when the device is made and
+// written there when loading ends. The driver checks them too, and makes what it does not find. Without the file,
+// or when something fails, pipelines are made as wgpu asked. BBR_SHADER_CACHE=0 turns this off.
+typedef unsigned long long VkHandle;
+typedef void (WINAPI *VkAny)(void);
+typedef struct { int type; const void* next; unsigned flags; size_t size; const void* data; } VkCacheInfo;
+static VkAny (WINAPI *vk_instance_proc)(void*, const char*);
+static VkAny (WINAPI *vk_device_proc)(void*, const char*);
+static int (WINAPI *vk_create_device)(void*, const void*, const void*, void**);
+static void (WINAPI *vk_destroy_device)(void*, const void*);
+static int (WINAPI *vk_graphics)(void*, VkHandle, unsigned, const void*, const void*, VkHandle*);
+static int (WINAPI *vk_compute)(void*, VkHandle, unsigned, const void*, const void*, VkHandle*);
+static int (WINAPI *vk_cache_data)(void*, VkHandle, size_t*, void*);
+static void (WINAPI *vk_cache_destroy)(void*, VkHandle, const void*);
+static void (WINAPI *vk_properties)(void*, void*);
+static const char vk_magic[8] = { 'B', 'B', 'R', 'V', 'K', 'P', '0', '1' };
+static void* vk_device;
+static VkHandle vk_cache;
+static Key vk_key;
+static size_t vk_had; static unsigned long long vk_had_check;   // what the file held
+static char vk_path[MAX_PATH + 48];
+
+static void vk_open(void* physical, void* device)
+{
+	int (WINAPI *create)(void*, const VkCacheInfo*, const void*, VkHandle*) = (void*) vk_device_proc(device, "vkCreatePipelineCache");
+	vk_cache_data = (void*) vk_device_proc(device, "vkGetPipelineCacheData");
+	vk_cache_destroy = (void*) vk_device_proc(device, "vkDestroyPipelineCache");
+	if (create == NULL || vk_cache_data == NULL || vk_cache_destroy == NULL || vk_properties == NULL) return;
+	static _Alignas(16) unsigned char about[4096];   // VkPhysicalDeviceProperties, which is under 1 KB
+	vk_properties(physical, about);
+	Key key = { 0xcbf29ce484222325ull, 0x6a09e667f3bcc908ull };
+	mix(&key, about, 20);         // version of Vulkan and of the driver, maker, chip, kind
+	mix(&key, about + 276, 16);   // pipelineCacheUUID
+	vk_key = key;
+	snprintf(vk_path, sizeof(vk_path), "%s\\%016llx%016llx.vkpipes", cache_dir, key.a, key.b);
+	size_t n = 0;
+	unsigned char* file = NULL;
+	if (!(GetFileAttributesA(cache_dir) & FILE_ATTRIBUTE_REPARSE_POINT) && !(GetFileAttributesA(vk_path) & FILE_ATTRIBUTE_REPARSE_POINT))
+		file = SDL_LoadFile(vk_path, &n);
+	CacheHead h;
+	int ok = file != NULL && n > sizeof(h) && n < (1u << 28);
+	if (ok)
+	{
+		memcpy(&h, file, sizeof(h));
+		ok = memcmp(h.magic, vk_magic, 8) == 0 && h.key.a == key.a && h.key.b == key.b && h.size == n - sizeof(h) && check_of(file + sizeof(h), (size_t) h.size) == h.check;
+	}
+	VkCacheInfo info = { 17, NULL, 0, ok ? (size_t) h.size : 0, ok ? file + sizeof(h) : NULL };   // VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
+	if (ok) { vk_had = (size_t) h.size; vk_had_check = h.check; }
+	if (create(device, &info, NULL, &vk_cache) != 0)
+	{
+		vk_cache = 0; vk_had = 0;
+		info.size = 0; info.data = NULL;
+		if (!ok || create(device, &info, NULL, &vk_cache) != 0) vk_cache = 0;
+	}
+	if (vk_cache != 0) vk_device = device;
+	SDL_free(file);
+}
+static int WINAPI on_create_device(void* physical, const void* info, const void* alloc, void** out)
+{
+	const int r = vk_create_device(physical, info, alloc, out);
+	if (r == 0 && vk_device == NULL && vk_device_proc != NULL) vk_open(physical, *out);
+	return r;
+}
+static void WINAPI on_destroy_device(void* device, const void* alloc)
+{
+	if (device != NULL && device == vk_device) { vk_cache_destroy(device, vk_cache, NULL); vk_device = NULL; vk_cache = 0; }
+	vk_destroy_device(device, alloc);
+}
+static int WINAPI on_graphics(void* device, VkHandle cache, unsigned n, const void* infos, const void* alloc, VkHandle* out)
+{
+	if (cache != 0 || device != vk_device) return vk_graphics(device, cache, n, infos, alloc, out);
+	const int r = vk_graphics(device, vk_cache, n, infos, alloc, out);
+	return r >= 0 || n != 1 ? r : vk_graphics(device, 0, n, infos, alloc, out);
+}
+static int WINAPI on_compute(void* device, VkHandle cache, unsigned n, const void* infos, const void* alloc, VkHandle* out)
+{
+	if (cache != 0 || device != vk_device) return vk_compute(device, cache, n, infos, alloc, out);
+	const int r = vk_compute(device, vk_cache, n, infos, alloc, out);
+	return r >= 0 || n != 1 ? r : vk_compute(device, 0, n, infos, alloc, out);
+}
+static VkAny WINAPI on_device_proc(void* device, const char* name)
+{
+	const VkAny p = vk_device_proc(device, name);
+	if (p == NULL) return p;
+	if (strcmp(name, "vkCreateGraphicsPipelines") == 0) { vk_graphics = (void*) p; return (VkAny) (void*) on_graphics; }
+	if (strcmp(name, "vkCreateComputePipelines") == 0) { vk_compute = (void*) p; return (VkAny) (void*) on_compute; }
+	if (strcmp(name, "vkDestroyDevice") == 0) { vk_destroy_device = (void*) p; return (VkAny) (void*) on_destroy_device; }
+	return p;
+}
+static VkAny WINAPI on_instance_proc(void* instance, const char* name)
+{
+	const VkAny p = vk_instance_proc(instance, name);
+	if (p == NULL || instance == NULL) return p;
+	if (strcmp(name, "vkGetPhysicalDeviceProperties") == 0) vk_properties = (void*) p;
+	if (strcmp(name, "vkGetDeviceProcAddr") == 0) { vk_device_proc = (void*) p; return (VkAny) (void*) on_device_proc; }
+	if (strcmp(name, "vkCreateDevice") == 0) { vk_create_device = (void*) p; return (VkAny) (void*) on_create_device; }
+	return p;
+}
+static void vk_save(void)
+{
+	size_t n = 0;
+	if (vk_device == NULL || vk_cache_data(vk_device, vk_cache, &n, NULL) != 0 || n == 0 || n >= (1u << 28) - 64) return;
+	void* data = malloc(n);
+	if (data == NULL) return;
+	if (vk_cache_data(vk_device, vk_cache, &n, data) == 0 && !(n == vk_had && check_of(data, n) == vk_had_check))
+	{
+		cache_put(vk_path, vk_magic, vk_key, data, n);
+		fprintf(stderr, "graphics: Vulkan pipelines saved for the next start (%zu KB, loaded %zu KB)\n", n / 1024, vk_had / 1024);
+	}
+	else fprintf(stderr, "graphics: Vulkan pipelines loaded from the last start (%zu KB)\n", vk_had / 1024);
+	free(data);
+}
+
+// --- OpenGL: finished programs are kept -----------------------------------------
+// Intel's driver compiles for up to 7 s over one program, at every start. The finished program (glGetProgramBinary)
+// goes to shader-cache and is handed back when the same driver is given the same shader texts and the same names
+// at the same places. A program the driver no longer takes is made again and replaces the kept one.
+// wgpu asks right after compiling whether it worked, and only then links. Whether compiling is needed is known at
+// the link, so it waits until then; the answer before that is yes, and a mistake in a shader is reported at the link.
+// wgpu holds a lock on the OpenGL context through all of this, so one thread at a time is in here.
+// BBR_SHADER_CACHE=0 turns this off.
+typedef struct { unsigned id; int waiting; Key key; } GlShader;             // waiting: wgpu had it compiled, the driver has not
+typedef struct { unsigned id; int n; unsigned shader[4]; Key key; } GlProgram;
+static GlShader gl_shaders[64];
+static GlProgram gl_programs[16];
+static int gl_lost;   // more at a time than fit above: no longer followed
+static int gl_loaded, gl_made;
+static Uint64 gl_ns;
+
+static void (WINAPI *gl_source)(unsigned, int, const char* const*, const int*);
+static void (WINAPI *gl_compile)(unsigned);
+static void (WINAPI *gl_shader_iv)(unsigned, unsigned, int*);
+static void (WINAPI *gl_attach)(unsigned, unsigned);
+static void (WINAPI *gl_attrib)(unsigned, unsigned, const char*);
+static void (WINAPI *gl_frag)(unsigned, unsigned, const char*);
+static void (WINAPI *gl_link)(unsigned);
+static void (WINAPI *gl_delete)(unsigned);
+static void (WINAPI *gl_program_iv)(unsigned, unsigned, int*);
+static void (WINAPI *gl_param)(unsigned, unsigned, int);
+static void (WINAPI *gl_get_binary)(unsigned, int, int*, unsigned*, void*);
+static void (WINAPI *gl_put_binary)(unsigned, unsigned, const void*, int);
+static void (WINAPI *gl_shader_log)(unsigned, int, int*, char*);
+static const char* (WINAPI *gl_string)(unsigned);
+static void (WINAPI *gl_integer)(unsigned, int*);
+static unsigned (WINAPI *gl_error)(void);
+
+// The parts of a key are added up, because wgpu gives the names in a different order each time.
+static void gl_add(Key* k, unsigned long long kind, const void* data, size_t n)
+{
+	Key part = { 0xcbf29ce484222325ull, 0x6a09e667f3bcc908ull };
+	mix_num(&part, kind);
+	mix(&part, data, n);
+	k->a += (part.a ^ part.a >> 32) * 0x9e3779b97f4a7c15ull;
+	k->b += part.b;
+}
+
+static GlShader* gl_shader(unsigned id)
+{
+	for (int i = 0; i < 64; i++) if (gl_shaders[i].id == id) return &gl_shaders[i];
+	return NULL;
+}
+static void gl_compile_now(unsigned id)
+{
+	GlShader* s = gl_shader(id);
+	if (s == NULL || !s->waiting) return;
+	s->waiting = 0;
+	gl_compile(id);
+}
+static GlProgram* gl_program(unsigned id)
+{
+	GlProgram* free_one = NULL;
+	for (int i = 0; i < 16; i++)
+	{
+		if (gl_programs[i].id == id) return &gl_programs[i];
+		if (gl_programs[i].id == 0 && free_one == NULL) free_one = &gl_programs[i];
+	}
+	if (free_one == NULL) { gl_lost = 1; return NULL; }
+	memset(free_one, 0, sizeof(*free_one));
+	free_one->id = id;
+	return free_one;
+}
+
+static void WINAPI on_source(unsigned id, int n, const char* const* text, const int* len)
+{
+	static int next;
+	GlShader* s = gl_shader(id);
+	if (s == NULL) s = gl_shader(0);
+	if (s == NULL) { s = &gl_shaders[next]; next = (next + 1) % 64; gl_compile_now(s->id); }   // the oldest makes room
+	int type = 0;
+	gl_shader_iv(id, 0x8B4F, &type);   // GL_SHADER_TYPE
+	memset(s, 0, sizeof(*s));
+	s->id = id;
+	for (int i = 0; i < n; i++)
+		gl_add(&s->key, (unsigned long long) type << 8 | (unsigned) i, text[i], len != NULL && len[i] >= 0 ? (size_t) len[i] : strlen(text[i]));
+	gl_source(id, n, text, len);
+}
+static void WINAPI on_compile(unsigned id)
+{
+	GlShader* s = gl_shader(id);
+	if (s != NULL && !gl_lost) s->waiting = 1; else gl_compile(id);
+}
+static void WINAPI on_shader_iv(unsigned id, unsigned what, int* out)
+{
+	const GlShader* s = what == 0x8B81 || what == 0x8B84 ? gl_shader(id) : NULL;   // GL_COMPILE_STATUS, GL_INFO_LOG_LENGTH
+	if (s != NULL && s->waiting) *out = what == 0x8B81; else gl_shader_iv(id, what, out);
+}
+static void WINAPI on_delete(unsigned id)
+{
+	for (int i = 0; i < 16; i++)   // still to be linked: it cannot be compiled once it is gone
+		for (int k = 0; gl_programs[i].id != 0 && k < gl_programs[i].n; k++) if (gl_programs[i].shader[k] == id) gl_compile_now(id);
+	GlShader* s = id != 0 ? gl_shader(id) : NULL;
+	if (s != NULL) memset(s, 0, sizeof(*s));
+	gl_delete(id);
+}
+static void WINAPI on_attach(unsigned program, unsigned id)
+{
+	GlProgram* p = gl_program(program);
+	const GlShader* s = gl_shader(id);
+	if (p == NULL || s == NULL || p->n == 4) { gl_lost = 1; gl_compile_now(id); }
+	else { p->shader[p->n++] = id; p->key.a += s->key.a; p->key.b += s->key.b; }
+	gl_attach(program, id);
+}
+static void gl_named(unsigned program, unsigned kind, unsigned at, const char* name)
+{
+	GlProgram* p = gl_program(program);
+	if (p != NULL) gl_add(&p->key, (unsigned long long) kind << 32 | at, name, strlen(name));
+}
+static void WINAPI on_attrib(unsigned program, unsigned at, const char* name) { gl_named(program, 1, at, name); gl_attrib(program, at, name); }
+static void WINAPI on_frag(unsigned program, unsigned at, const char* name) { gl_named(program, 2, at, name); gl_frag(program, at, name); }
+
+static int gl_can_keep(void)
+{
+	static int can = -1;
+	if (gl_lost) return 0;
+	if (can >= 0) return can;
+	const HMODULE gl = GetModuleHandleA("opengl32.dll");
+	if (gl == NULL) return can = 0;
+	gl_string = (void*) GetProcAddress(gl, "glGetString");
+	gl_integer = (void*) GetProcAddress(gl, "glGetIntegerv");
+	gl_error = (void*) GetProcAddress(gl, "glGetError");
+	gl_program_iv = (void*) real_wgl("glGetProgramiv");
+	gl_param = (void*) real_wgl("glProgramParameteri");
+	gl_get_binary = (void*) real_wgl("glGetProgramBinary");
+	gl_put_binary = (void*) real_wgl("glProgramBinary");
+	gl_shader_log = (void*) real_wgl("glGetShaderInfoLog");
+	int formats = 0;
+	can = gl_string && gl_integer && gl_error && gl_program_iv && gl_param && gl_get_binary && gl_put_binary;
+	if (can) gl_integer(0x87FE, &formats);   // GL_NUM_PROGRAM_BINARY_FORMATS
+	can = can && formats > 0;
+	if (!can) fprintf(stderr, "graphics: this OpenGL driver does not hand out finished programs: they are made at every start\n");
+	return can;
+}
+static int gl_linked(unsigned program) { int ok = 0; gl_program_iv(program, 0x8B82, &ok); return ok; }   // GL_LINK_STATUS
+static void gl_clear_errors(void) { for (int i = 0; i < 8 && gl_error() != 0; i++) {} }
+
+// In the file, after the head: the driver's number for the format, a zero, the program.
+static int gl_load(const char* path, Key key, unsigned program)
+{
+	if ((GetFileAttributesA(cache_dir) & FILE_ATTRIBUTE_REPARSE_POINT) || (GetFileAttributesA(path) & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;   // (also: no such file)
+	size_t n = 0;
+	unsigned char* file = SDL_LoadFile(path, &n);
+	if (file == NULL) return 0;
+	const unsigned char* data = file + sizeof(CacheHead);
+	CacheHead h;
+	unsigned format;
+	int ok = n > sizeof(h) + 8 && n < (1u << 26);
+	if (ok)
+	{
+		memcpy(&h, file, sizeof(h));
+		memcpy(&format, data, sizeof(format));
+		ok = memcmp(h.magic, gl_magic, 8) == 0 && h.key.a == key.a && h.key.b == key.b && h.size == n - sizeof(h) && check_of(data, (size_t) h.size) == h.check;
+	}
+	if (ok)
+	{
+		gl_put_binary(program, format, data + 8, (int) h.size - 8);
+		ok = gl_linked(program);
+		gl_clear_errors();
+		if (!ok) fprintf(stderr, "graphics: the OpenGL driver refused a kept program: it is made again\n");
+	}
+	SDL_free(file);
+	return ok;
+}
+static void gl_save(const char* path, Key key, unsigned program)
+{
+	int size = 0, got = 0;
+	unsigned head[2] = { 0, 0 };
+	gl_program_iv(program, 0x8741, &size);   // GL_PROGRAM_BINARY_LENGTH
+	if (size <= 0 || size >= (1 << 26) - 64) return;
+	unsigned char* data = malloc((size_t) size + 8);
+	if (data == NULL) return;
+	gl_get_binary(program, size, &got, &head[0], data + 8);
+	gl_clear_errors();
+	memcpy(data, head, 8);
+	if (got > 0 && got <= size) cache_put(path, gl_magic, key, data, (size_t) got + 8);
+	free(data);
+}
+
+static void WINAPI on_link(unsigned program)
+{
+	const Uint64 from = SDL_GetTicksNS();
+	GlProgram* p = gl_program(program);
+	const int keep = p != NULL && p->n > 0 && gl_can_keep();
+	char path[MAX_PATH + 48];
+	if (keep)
+	{
+		for (unsigned i = 0; i < 3; i++)   // GL_VENDOR, GL_RENDERER, GL_VERSION, which has the driver's own version in it
+		{
+			const char* s = gl_string(0x1F00 + i);
+			if (s != NULL) gl_add(&p->key, 16 + i, s, strlen(s));
+		}
+		snprintf(path, sizeof(path), "%s\\%016llx%016llx.glprog", cache_dir, p->key.a, p->key.b);
+	}
+	if (keep && gl_load(path, p->key, program)) gl_loaded++;
+	else
+	{
+		for (int i = 0; p != NULL && i < p->n; i++) gl_compile_now(p->shader[i]);
+		if (keep) gl_param(program, 0x8257, 1);   // GL_PROGRAM_BINARY_RETRIEVABLE_HINT
+		gl_link(program);
+		gl_made++;
+		if (keep && gl_linked(program)) gl_save(path, p->key, program);
+		else if (keep && gl_shader_log != NULL)
+			for (int i = 0; i < p->n; i++)
+			{
+				int ok = 1;
+				char text[1024] = "";
+				gl_shader_iv(p->shader[i], 0x8B81, &ok);
+				if (!ok) gl_shader_log(p->shader[i], sizeof(text), NULL, text);
+				if (!ok) fprintf(stderr, "graphics: an OpenGL shader did not compile: %s\n", text);
+			}
+	}
+	if (p != NULL) p->id = 0;
+	gl_ns += SDL_GetTicksNS() - from;
+}
+
+static PROC WINAPI cache_wgl(LPCSTR name)
+{
+	static const struct { const char* name; void* real; void* ours; } taken[] = {   // the first two: for showing the picture
+		{ "glTexStorage2D", &gl_storage, on_storage }, { "glBlitFramebuffer", &gl_blit, on_blit },
+		{ "glShaderSource", &gl_source, on_source }, { "glCompileShader", &gl_compile, on_compile },
+		{ "glGetShaderiv", &gl_shader_iv, on_shader_iv }, { "glAttachShader", &gl_attach, on_attach },
+		{ "glBindAttribLocation", &gl_attrib, on_attrib }, { "glBindFragDataLocation", &gl_frag, on_frag },
+		{ "glLinkProgram", &gl_link, on_link }, { "glDeleteShader", &gl_delete, on_delete } };
+	static int direct = -1;
+	if (direct < 0) direct = env_on("BBR_GL_DIRECT");
+	const PROC p = real_wgl(name);
+	if (p == NULL || ((ULONG_PTR) name >> 16) == 0) return p;
+	for (int i = direct ? 0 : 2; i < (keep_shaders ? 10 : 2); i++)
+		if (strcmp(name, taken[i].name) == 0) { memcpy(taken[i].real, &p, sizeof(p)); return (PROC) taken[i].ours; }
+	return p;
+}
+
+// the end of the start (tools/patch_warm.py)
+void win_load_report(void)
+{
+	if (!g_win_gl) { vk_save(); return; }
+	if (gl_home != NULL && real_make_current != NULL && real_delete_context != NULL && env_on("BBR_GL_HOLD")) gl_hold = GetCurrentThreadId();
+	if (keep_shaders && real_wgl != NULL)
+		fprintf(stderr, "graphics: OpenGL programs: %d loaded, %d made, %.0f ms\n", gl_loaded, gl_made, (double) gl_ns / 1e6);
+}
+
 
 static FARPROC WINAPI cache_get_proc(HMODULE module, LPCSTR name)
 {
@@ -455,6 +927,11 @@ static FARPROC WINAPI cache_get_proc(HMODULE module, LPCSTR name)
 	{
 		real_create_device = (CreateDeviceFn) (void*) p;
 		return (FARPROC) (void*) hooked_create_device;
+	}
+	if (keep_shaders && strcmp(name, "vkGetInstanceProcAddr") == 0)
+	{
+		vk_instance_proc = (void*) p;
+		return (FARPROC) (void*) on_instance_proc;
 	}
 	if (!keep_shaders || strcmp(name, "D3DCompile") != 0) return p;
 	const BYTE* base = (const BYTE*) module;
@@ -488,10 +965,16 @@ __attribute__((constructor)) static void win_shader_cache(void)
 		{
 			if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
 			const IMAGE_IMPORT_BY_NAME* by = (const IMAGE_IMPORT_BY_NAME*) (base + names->u1.AddressOfData);
-			if (strcmp((const char*) by->Name, "GetProcAddress") != 0) continue;
+			static const struct { const char* name; void* ours; void* real; } ours[] = {
+				{ "GetProcAddress", cache_get_proc, NULL }, { "wglGetProcAddress", cache_wgl, &real_wgl },
+				{ "wglMakeCurrent", on_make_current, &real_make_current }, { "wglDeleteContext", on_delete_context, &real_delete_context } };
+			int k = 0;
+			while (k < 4 && strcmp((const char*) by->Name, ours[k].name) != 0) k++;
+			if (k == 4) continue;
 			DWORD was;
 			if (!VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), PAGE_READWRITE, &was)) continue;
-			slots->u1.Function = (ULONG_PTR) cache_get_proc;
+			if (ours[k].real != NULL) memcpy(ours[k].real, &slots->u1.Function, sizeof(void*));
+			slots->u1.Function = (ULONG_PTR) ours[k].ours;
 			VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), was, &was);
 		}
 	}
@@ -514,7 +997,9 @@ int win_picture_frame(int* w, int* h, float* scale)
 	win_window_frame(&nw, &nh);
 	if (nw == *w && nh == *h) return 0;
 	*w = nw; *h = nh;
-	*scale = (float) nw / (float) game_app->width;
+	extern int bbr_wide_on(void);
+	// widescreen: the picture is wider than the stage, the height gives the scale
+	*scale = bbr_wide_on() ? (float) nh / (float) game_app->height : (float) nw / (float) game_app->width;
 	game_app->render_width = nw; game_app->render_height = nh;
 	game_app->stage_scale = *scale;
 	return 1;
@@ -779,25 +1264,28 @@ int swf_perf_report(double elapsed_ms, double budget_ms, double present_ms, int 
 {
 	slow_log(elapsed_ms, present_ms, live_obj);
 	win_crash_frame(elapsed_ms);
-	static int on = -1, frames; static double t0, work, present, worst, cpu0, was[3];   // wait, submit, cpu at the last frame
+	static int on = -1, frames, late; static double t0, work, present, worst, cpu0, was[5];   // wait, submit, cpu, present, chip at the last frame
 	(void) budget_ms; (void) live_arr;
 	if (on < 0) { const char* e = getenv("BBR_FPS"); on = e ? atoi(e) : 0; t0 = emscripten_get_now(); }
 	if (!on) return 0;
 	frames++; work += elapsed_ms - present_ms; present += present_ms;
 	if (elapsed_ms > worst) worst = elapsed_ms;
+	if (elapsed_ms > 28.0) late++;   // a picture that missed its turn at 45 a second
 	const double cpu = cpu_ms();
 	if (elapsed_ms > 60.0)   // a stutter: where its time went
-		fprintf(stderr, "[slow] %.0f ms: script %.0f  draw %.0f  cpu %.0f  wait %.0f  submit %.0f  objects %d\n",
-		        elapsed_ms, elapsed_ms - present_ms, present_ms, cpu - was[2], win_wait_ms - was[0], win_submit_ms - was[1], live_obj);
-	was[0] = win_wait_ms; was[1] = win_submit_ms; was[2] = cpu;
+		fprintf(stderr, "[slow] %.0f ms: script %.0f  draw %.0f  cpu %.0f  wait %.0f  submit %.0f  objects %d  present %.0f  chip %.0f\n",
+		        elapsed_ms, elapsed_ms - present_ms, present_ms, cpu - was[2], win_wait_ms - was[0], win_submit_ms - was[1], live_obj,
+		        win_present_ms - was[3], win_chip_ms - was[4]);
+	was[0] = win_wait_ms; was[1] = win_submit_ms; was[2] = cpu; was[3] = win_present_ms; was[4] = win_chip_ms;
 	const double dt = emscripten_get_now() - t0;
 	if (dt >= 1000.0)
 	{
-		fprintf(stderr, "[fps] %.1f  script %.1f ms  draw %.1f ms  worst %.0f ms  objects %d | cpu %.1f  wait %.1f  submit %.1f\n",
-		        frames * 1000.0 / dt, work / frames, present / frames, worst, live_obj, (cpu - cpu0) / frames, win_wait_ms / frames, win_submit_ms / frames);
-		cpu0 = cpu; win_wait_ms = win_submit_ms = was[0] = was[1] = 0;
+		fprintf(stderr, "[fps] %.1f  script %.1f ms  draw %.1f ms  worst %.0f ms  objects %d | cpu %.1f  wait %.1f  submit %.1f  late %d  present %.1f  chip %.1f\n",
+		        frames * 1000.0 / dt, work / frames, present / frames, worst, live_obj, (cpu - cpu0) / frames, win_wait_ms / frames, win_submit_ms / frames, late,
+		        win_present_ms / frames, win_chip_ms / frames);
+		cpu0 = cpu; win_wait_ms = win_submit_ms = win_present_ms = win_chip_ms = was[0] = was[1] = was[3] = was[4] = 0;
 		fflush(stderr);
-		frames = 0; work = present = worst = 0; t0 += dt;
+		frames = late = 0; work = present = worst = 0; t0 += dt;
 	}
 	return on == 2;
 }

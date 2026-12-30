@@ -6,7 +6,7 @@ RT, OUT = pathlib.Path(sys.argv[1]) / "runtime", pathlib.Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
 EM = "defined(__EMSCRIPTEN__)"; WIN = "(defined(__EMSCRIPTEN__) || defined(SWF_WINDOW))"
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-import patch_logic, patch_speed, patch_gaps, patch_sound, patch_flight
+import patch_logic, patch_speed, patch_gaps, patch_sound, patch_flight, patch_lowmem
 
 def patch(rel, *steps):
     t = (RT / rel).read_text(encoding="utf-8")
@@ -18,6 +18,11 @@ def patch(rel, *steps):
     if rel == "src/avm2/avm2_media.c": t = patch_sound.apply_media(t)
     if rel == "src/avm2/avm2_display.c": import patch_outline; t = patch_outline.apply(t)
     import patch_smooth; t = patch_smooth.apply(rel, t)
+    import patch_place; t = patch_place.apply(rel, t)   # BBR_POPUPFIX
+    import patch_wide; t = patch_wide.apply(rel, t)   # BBR_WIDE
+    t = patch_lowmem.apply(rel, t)   # BBR_LOWMEM, BBR_MEMLOG
+    import patch_wide_game; t = patch_wide_game.apply(rel, t)   # BBR_WIDE: the bison's run-off
+    import patch_lowgfx; t = patch_lowgfx.apply(rel, t)   # low_graphics
     o = OUT / pathlib.Path(rel).name
     if not o.exists() or o.read_text(encoding="utf-8") != t: o.write_text(t, encoding="utf-8", newline="\n")
 
@@ -79,6 +84,7 @@ for name in ("audio_define_sound", "audio_start_sound", "audio_stop_all_sounds",
 a = ("int bbr_audio_lock(void);\nvoid bbr_audio_unlock(int*);\n"
      "#define BBR_AUDIO_LOCK __attribute__((cleanup(bbr_audio_unlock))) int bbr_held = bbr_audio_lock()\n") + a
 a = patch_sound.apply(a)
+a = patch_lowmem.apply("audio.c", a)
 o = OUT / "audio.c"
 if not o.exists() or o.read_text(encoding="utf-8") != a: o.write_text(a, encoding="utf-8", newline="\n")
 
@@ -216,7 +222,8 @@ static void win_gl_begin(WebGPURenderContext* ctx, WGPUSurfaceTexture* st)
 }
 static void win_gl_show(WebGPURenderContext* ctx)
 {
-	if (g_gl_screen == NULL) return;
+	extern int win_gl_direct(void);   // winport/win_platform.c: wgpuSurfacePresent reads our texture itself
+	if (g_gl_screen == NULL || win_gl_direct()) return;
 	if (g_gl_pipe == NULL)
 	{
 		WGPUShaderSourceWGSL code = {0};
@@ -242,13 +249,25 @@ static void win_gl_show(WebGPURenderContext* ctx)
 		g_gl_pipe = (wgpuDeviceCreateRenderPipeline)(ctx->device, &pd);
 		(wgpuShaderModuleRelease)(m);
 	}
-	WGPUTextureView from = (wgpuTextureCreateView)(g_gl_frame, NULL), to = (wgpuTextureCreateView)(g_gl_screen, NULL);
-	WGPUBindGroupLayout layout = (wgpuRenderPipelineGetBindGroupLayout)(g_gl_pipe, 0);
-	WGPUBindGroupEntry e = {0};
-	e.textureView = from;
-	WGPUBindGroupDescriptor bd = {0};
-	bd.layout = layout; bd.entryCount = 1; bd.entries = &e;
-	WGPUBindGroup group = (wgpuDeviceCreateBindGroup)(ctx->device, &bd);
+	static WGPUTexture bound;   // what group reads; held, so that its address cannot come back as another texture
+	static WGPUBindGroup group;
+	if (bound != g_gl_frame)
+	{
+		if (group != NULL) (wgpuBindGroupRelease)(group);
+		if (bound != NULL) (wgpuTextureRelease)(bound);
+		bound = g_gl_frame;
+		wgpuTextureAddRef(bound);
+		WGPUTextureView from = (wgpuTextureCreateView)(bound, NULL);
+		WGPUBindGroupLayout layout = (wgpuRenderPipelineGetBindGroupLayout)(g_gl_pipe, 0);
+		WGPUBindGroupEntry e = {0};
+		e.textureView = from;
+		WGPUBindGroupDescriptor bd = {0};
+		bd.layout = layout; bd.entryCount = 1; bd.entries = &e;
+		group = (wgpuDeviceCreateBindGroup)(ctx->device, &bd);
+		(wgpuBindGroupLayoutRelease)(layout);
+		(wgpuTextureViewRelease)(from);
+	}
+	WGPUTextureView to = (wgpuTextureCreateView)(g_gl_screen, NULL);
 	WGPURenderPassColorAttachment c = {0};
 	c.view = to; c.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
 	c.loadOp = WGPULoadOp_Clear; c.storeOp = WGPUStoreOp_Store;
@@ -260,9 +279,6 @@ static void win_gl_show(WebGPURenderContext* ctx)
 	(wgpuRenderPassEncoderDraw)(p, 3, 1, 0, 0);
 	(wgpuRenderPassEncoderEnd)(p);
 	(wgpuRenderPassEncoderRelease)(p);
-	(wgpuBindGroupRelease)(group);
-	(wgpuBindGroupLayoutRelease)(layout);
-	(wgpuTextureViewRelease)(from);
 	(wgpuTextureViewRelease)(to);
 }
 
@@ -444,6 +460,13 @@ new_read = re.search(r"\bhqd\[(?!in\.style\.y|row \+ s\]|tab \+ s\]|in\.v_band\.
 assert new_read is None, f"render_webgpu.c: binding 5 is read at {new_read[0]!r}: see BIND"
 patch("src/avm2/avm2_cpu_raster.c", *patch_draw.RASTER)
 import patch_menu_prof; patch_menu_prof.apply(OUT)
+r2 = patch_lowmem.apply("render_webgpu.c", r2)
+import patch_freezefix; r2 = patch_freezefix.apply("render_webgpu.c", r2)   # BBR_FREEZEFIX
+import patch_lowgfx; r2 = patch_lowgfx.apply("render_webgpu.c", r2)   # low_graphics
+import patch_wide; r2 = patch_wide.apply("render_webgpu.c", r2)   # BBR_WIDE: the sides
+import patch_small, patch_blur, patch_hidden, patch_cpu, patch_sprites   # the swarm of Dec 30
+for swarm in (patch_cpu, patch_hidden, patch_blur, patch_small, patch_sprites): r2 = swarm.apply(r2)
+import patch_time; r2 = patch_time.apply(r2)   # BBR_TIME: how long the chip takes
 r2 = "#include <SDL3/SDL.h>\n" + r2   # before the runtime renames memcpy
 o = OUT / "render_webgpu.c"
 if not o.exists() or o.read_text(encoding="utf-8") != r2: o.write_text(r2, encoding="utf-8", newline="\n")

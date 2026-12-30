@@ -27,8 +27,10 @@ HANDOFF.md
 /tools/check.py
 /tools/cut_replay.py
 /tools/gamewin.py
+/tools/handover.py
 /tools/hunt.py
 /tools/player.py
+/tools/prove.py
 /tools/same.py
 /tools/save_win.py
 /tools/serve.py

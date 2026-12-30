@@ -6,7 +6,7 @@
 //   window edge      drag to any size, the shape stays
 //
 // The choice is kept in window.ini beside the program. Test runs neither read nor write it; in one,
-// BBR_WINDOW=1440x960 or BBR_WINDOW=full sets the window.
+// BBR_WINDOW=1440x960 or BBR_WINDOW=full sets the window, BBR_BIGSCREEN=1 puts it on the largest monitor.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "win_files.h"
@@ -14,6 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+
+// widescreen (win_wide.c); all of it does nothing unless BBR_WIDE
+extern int bbr_wide_on(void);
+extern float bbr_wide_aspect(void);
+extern int bbr_wide_width(int h);
+extern int bbr_wide_layout(const RECT* c, RECT* r);
+extern int bbr_wide_map(float x, float left, float w, float h, int stage_w, int stage_h, float* px, int in);
 
 static SDL_Window* win;
 static HWND parent, child;   // child: the picture
@@ -28,6 +35,7 @@ static int layout(RECT* r)
 {
 	RECT c;
 	if (IsIconic(parent) || !GetClientRect(parent, &c)) return 0;
+	if (bbr_wide_on()) return bbr_wide_layout(&c, r);
 	const int k = SDL_min(c.right / 3, c.bottom / 2);
 	if (k < 1) return 0;
 	r->left = (c.right - 3 * k) / 2;
@@ -87,7 +95,9 @@ int win_window_to_stage(float x, float y, int stage_w, int stage_h, float* px, f
 	if (r.right <= r.left || r.bottom <= r.top) { *px = *py = 0; return 0; }
 	*px = (x - (float) r.left) * (float) stage_w / (float) (r.right - r.left);
 	*py = (y - (float) r.top) * (float) stage_h / (float) (r.bottom - r.top);
-	return x >= (float) r.left && x < (float) r.right && y >= (float) r.top && y < (float) r.bottom;
+	const int in = x >= (float) r.left && x < (float) r.right && y >= (float) r.top && y < (float) r.bottom;
+	if (!bbr_wide_on()) return in;
+	return bbr_wide_map(x, (float) r.left, (float) (r.right - r.left), (float) (r.bottom - r.top), stage_w, stage_h, px, in);
 }
 
 static int is_full(void) { return (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0; }
@@ -97,7 +107,10 @@ static void save(void)
 	const SDL_WindowFlags f = SDL_GetWindowFlags(win);
 	int w = kept_w, h = kept_h;
 	const int full = (f & SDL_WINDOW_FULLSCREEN) != 0;
-	if (!(f & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) SDL_GetWindowSize(win, &w, &h);
+	if (!(f & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) {
+		SDL_GetWindowSize(win, &w, &h);
+		if (bbr_wide_on()) w = h * 3 / 2;
+	}
 	if (!keep || (w == kept_w && h == kept_h && full == kept_full)) return;
 	kept_w = w; kept_h = h; kept_full = full;
 	FILE* o = bbr_open(ini, "w");
@@ -116,6 +129,12 @@ static void largest(SDL_Rect* screen, int* top, int* w, int* h)
 	*top = t;
 	*w = 3 * k;
 	*h = 2 * k;
+	if (bbr_wide_on())
+	{
+		const int n = SDL_max(1, SDL_min((screen->w - l - r) / 16, (screen->h - t - b) / 9));
+		*w = 16 * n;
+		*h = 9 * n;
+	}
 }
 
 static void set_size(int w, int h)
@@ -138,6 +157,17 @@ void win_window_step(void)
 	int top, mw, mh, cw = 0, ch = 0;
 	largest(&screen, &top, &mw, &mh);
 	SDL_GetWindowSize(win, &cw, &ch);
+	if (bbr_wide_on())   // the same heights: 480, 720, 960, ...
+	{
+		int n = 480;
+		while (bbr_wide_width(n) <= cw + 1) n += 240;
+		if (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) n = 480;
+		if (bbr_wide_width(n) <= mw) set_size(bbr_wide_width(n), n);
+		else if (cw < mw) set_size(mw, mh);
+		else set_size(bbr_wide_width(480), 480);
+		save();
+		return;
+	}
 	int k = 240;   // 3k x 2k: 720x480, then half as much again each time
 	while (3 * k <= cw) k += 120;
 	if (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) k = 240;
@@ -152,7 +182,7 @@ static void set_full(int full)
 	if (full) SDL_SetWindowAspectRatio(win, 0, 0);   // the screen has its own shape: the picture gets black sides
 	SDL_SetWindowFullscreen(win, full != 0);
 	SDL_SyncWindow(win);
-	if (!full) SDL_SetWindowAspectRatio(win, 1.5f, 1.5f);
+	if (!full) SDL_SetWindowAspectRatio(win, bbr_wide_aspect(), bbr_wide_aspect());
 	repaint = 1;
 }
 
@@ -215,8 +245,8 @@ void* win_window_init(SDL_Window* w)
 	// disabled: the mouse goes through it to the game's window
 	child = CreateWindowExW(0, c.lpszClassName, NULL, WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, 720, 480, parent, NULL, c.hInstance, NULL);
 	SDL_SetWindowResizable(w, true);
-	SDL_SetWindowMinimumSize(w, 480, 320);
-	SDL_SetWindowAspectRatio(w, 1.5f, 1.5f);
+	SDL_SetWindowMinimumSize(w, bbr_wide_on() ? bbr_wide_width(320) : 480, 320);
+	SDL_SetWindowAspectRatio(w, bbr_wide_aspect(), bbr_wide_aspect());
 
 	int ww = 720, wh = 480, full = 0;
 	keep = !(getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP"));
@@ -246,6 +276,17 @@ void* win_window_init(SDL_Window* w)
 		const char* e = getenv("BBR_WINDOW");
 		if (e != NULL && !strcmp(e, "full")) full = 1;
 		else if (e != NULL && (sscanf(e, "%5dx%5d", &ww, &wh) != 2 || ww < 480 || wh < 320 || ww > 16384 || wh > 16384)) { ww = 720; wh = 480; }
+	}
+	if (bbr_wide_on() && (keep || getenv("BBR_WINDOW") == NULL)) ww = bbr_wide_width(wh);
+	if (!keep && getenv("BBR_BIGSCREEN") != NULL)
+	{
+		int n = 0, most = 0;
+		SDL_DisplayID to = 0, * all = SDL_GetDisplays(&n);
+		SDL_Rect b;
+		for (int i = 0; all != NULL && i < n; i++)
+			if (SDL_GetDisplayBounds(all[i], &b) && b.w * b.h > most) { most = b.w * b.h; to = all[i]; }
+		SDL_free(all);
+		if (to != 0) { SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED_DISPLAY(to), SDL_WINDOWPOS_CENTERED_DISPLAY(to)); SDL_SyncWindow(win); }
 	}
 	if (ww != 720 || wh != 480) set_size(ww, wh);
 	if (full) set_full(1);
