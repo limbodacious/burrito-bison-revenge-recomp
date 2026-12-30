@@ -2,7 +2,7 @@
 usage: python -I tools/build_win.py [runtime|all] [--jobs N]
 runtime = compile everything except the recompiled game code (finds porting errors fast); all = everything, then link.
 Only files that changed (or whose compile command changed) are compiled again."""
-import sys, os, re, struct, shutil, subprocess, pathlib, time, hashlib
+import sys, os, re, struct, shutil, subprocess, pathlib, time, hashlib, zlib
 from concurrent.futures import ThreadPoolExecutor
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 B, TAB, OUT = ROOT/"build/game", ROOT/"build/tables-orig", ROOT/"build/win"
@@ -33,11 +33,30 @@ rt.update({"z_"+f.stem: f for f in Z.glob("*.c") if not f.stem.startswith("gz")}
 MOV, GEN = ROOT/"build/movies", OUT/"movies"   # the game's extra Flash files
 subprocess.run([sys.executable, "-I", str(ROOT/"tools/gen_movies.py"), str(GEN)], check=True)
 movie_c = sorted(f for m in ("sounds", "intro") for f in MOV.glob(f"{m}/RecompiledABC/*.c") if not f.stem.endswith("_registry"))
-rt.update({f.stem: f for f in [*movie_c, *sorted(GEN.glob("*.c")), GEN/"movie_data.S"]})
+rt.update({f.stem: f for f in [*movie_c, *sorted(GEN.glob("*.c"))]})
 s = (TAB/"big_tables.S").read_text()
 s = re.sub(r"\.section [^\n]*", ".data", s); s = re.sub(r"\n\s*\.(type|size) [^\n]*", "", s)
-bt = OUT/"big_tables.S"
-if not bt.exists() or bt.read_text() != s: bt.write_text(s, newline="\n")
+# The big data goes into the program compressed and is unpacked at start, which halves the program's size.
+PACK = OUT/"packed"; PACK.mkdir(parents=True, exist_ok=True); packed = []
+def write_new(path, text):
+    if not path.exists() or path.read_text() != text: path.write_text(text, newline="\n")
+def pack(asm):
+    out = []
+    for sym, name in re.findall(r'(?m)^(\w+):\n\t\.incbin "([^"]+)"', asm):
+        src, z = TAB/name, PACK/(sym+".z")
+        if not z.exists() or z.stat().st_mtime < src.stat().st_mtime: z.write_bytes(zlib.compress(src.read_bytes(), 6))
+        packed.append((sym, src.stat().st_size, z.stat().st_size))
+        out.append(f'\t.bss\n\t.globl {sym}\n\t.p2align 4\n{sym}:\n\t.space {src.stat().st_size}\n'
+                   f'\t.section .rdata,"dr"\n\t.globl packed_{sym}\npacked_{sym}:\n\t.incbin "{z.as_posix()}"\n')
+    return "".join(out)
+bt, md = OUT/"big_tables.S", OUT/"movie_data.S"
+write_new(bt, pack(s)); write_new(md, pack((GEN/"movie_data.S").read_text()))
+write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <zlib.h>\n"
+    + "".join(f"extern unsigned char {n}[]; extern const unsigned char packed_{n}[];\n" for n, _, _ in packed)
+    + "__attribute__((constructor(101))) static void unpack(void)\n{\n"
+    + "".join(f"\t{{ uLongf n = {a}; if (uncompress({n}, &n, packed_{n}, {b}) != Z_OK || n != {a}) abort(); }}\n" for n, a, b in packed)
+    + "}\n")
+rt["movie_data"] = md; rt["unpack"] = OUT/"unpack.c"
 game = sorted((B/"RecompiledABC").glob("*.c")) + sorted((B/"RecompiledScripts").glob("*.c"))
 game += [f for f in sorted((B/"RecompiledTags").glob("*.c")) if f.name != "draws.c"] + [TAB/"draws.c", bt]
 game = {f.stem: f for f in game}
@@ -101,3 +120,5 @@ if MODE != "runtime":
     print(r.stderr[-5000:], f"link exit {r.returncode} in {time.time()-t0:.1f}s")
     if r.returncode: sys.exit(1)
     shutil.copy2(SDL/"bin/SDL3.dll", app); shutil.copy2(WG/"lib/wgpu_native.dll", app)
+    if (ROOT/"build/from-swf").exists():
+        from from_swf import tidy; tidy()

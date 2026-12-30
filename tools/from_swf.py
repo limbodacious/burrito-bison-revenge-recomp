@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -91,6 +92,10 @@ def prepare(files):
         if deps.local(d).exists():
             raise ValueError(f"{d.name} already exists. Use tools/build_win.py all for an existing "
                              "conversion or run from a clean checkout.")
+    free = shutil.disk_usage(ROOT).free / 1e9
+    if free < 1.6:
+        raise ValueError(f"Needs 1.6 GB free on this drive while building, and it has {free:.1f} GB. "
+                         "The finished game is about 130 MB.")
     deps.get_converter()
     deps.get_tools()
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
@@ -105,8 +110,20 @@ def prepare(files):
             convert(src, game if name == "game" else extra / name, *args)
         run("patch_game.py", game)
         run("tables_to_binary.py", game / "RecompiledTags/draws.c", tables)
+        (game / "RecompiledTags/draws.c").unlink()   # 356 MB, replaced by the smaller copy in tables
         for d in (game, extra, tables):
             d.rename(BUILD / d.name)
+    (BUILD / "from-swf").touch()   # made by a player's build, so build_win.py tidies it at the end
+
+
+def tidy():
+    """Remove what only the build needed, so the game is all that stays. Set BBR_KEEP=1 to keep it."""
+    if os.environ.get("BBR_KEEP"):
+        return
+    print("Removing build files (set BBR_KEEP=1 to keep them)", flush=True)
+    for d in ("build/game", "build/movies", "build/tables-orig", "build/win/obj", "build/win/packed",
+              "build/win/patched", "build/win/movies", "build/win/inc", "wintools", "recompiler"):
+        shutil.rmtree(deps.local(ROOT / d), ignore_errors=True)
 
 
 def main():

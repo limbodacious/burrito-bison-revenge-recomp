@@ -32,7 +32,7 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 2. In your Downloads folder, right-click the zip and click **Extract All**. A short path such as `C:\games` works best.
 3. In the extracted folder, drag your `bbr_k.swf` file onto **Build.bat**.
 4. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. If it asks **Do you want to run this file?**, click **Run**.
-5. Wait. The first build downloads its tools and can take over half an hour on a slow PC.
+5. Wait. The build needs 1.6 GB free while it runs, uses your Python and Node if you have them and downloads what is missing, and can take over half an hour on a slow PC. When it finishes it removes everything it only needed for building, which leaves a game of about 130 MB.
 6. When you see **Done**, a folder opens. Double-click **BurritoBisonRevenge.exe**.
 
 Keep the two `.dll` files next to the program. Do not share the built folder: the program contains the game.
@@ -71,6 +71,7 @@ The first start writes `settings.ini` next to the program. Change a value and st
 | You see | Fix |
 | --- | --- |
 | `Drag your bbr_k.swf file onto Build.bat.` | Drag the file onto `Build.bat` instead of double-clicking it |
+| `Needs 1.6 GB free on this drive` | Free up space and run `Build.bat` again |
 | `Could not download or verify Python.` | Check your internet connection, delete the `pytool` folder and try again |
 | `This is the supported inner game but it lacks the intro.` | Use the original Kongregate `bbr_k.swf` |
 | `Unsupported input.` or `Missing embedded ... movie` | Your file is a different version of the game. Use the original Kongregate `bbr_k.swf` |

@@ -2,8 +2,10 @@
 import hashlib
 import os
 from pathlib import Path, PureWindowsPath
+import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 import urllib.request
@@ -33,6 +35,10 @@ ARCHIVES = (
     ("zlib", "https://github.com/madler/zlib/archive/refs/tags/v1.3.1.tar.gz",
      "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c"),
 )
+
+# Parts of the compiler for other processors and tools the build never runs (about 300 MB).
+UNUSED = re.compile(r"llvm-mingw-[^/]+/((aarch64|armv7|i686|arm64ec)-w64-mingw32/|python/|bin/((aarch64|armv7|i686|arm64ec)-"
+                    r"|liblldb|libpython|clangd|clang-tidy))")
 
 
 def compiler_env():
@@ -113,6 +119,8 @@ def unpack(src, out, checking=False):
     if src.suffix == ".zip":
         with zipfile.ZipFile(src) as z:
             for item in z.infolist():
+                if UNUSED.match(item.orig_filename):
+                    continue
                 dest = out / member(item.orig_filename)
                 if stat.S_ISLNK(item.external_attr >> 16):
                     raise ValueError("Link in ZIP")
@@ -142,15 +150,18 @@ def get_tools():
         dest = local(R / folder)
         if dest.exists():
             unpack(src, dest, checking=True)
+            src.unlink()   # the download is not needed once unpacked
             continue
         with tempfile.TemporaryDirectory(dir=R) as stage:
             out = Path(stage) / "files"
             out.mkdir()
             unpack(src, out)
             out.rename(dest)
+        src.unlink()
 
 
 def get_converter():
+    global NODE
     # Pages serves only one build. The hashes identify the deployment at REV.
     for name, want in COMPILER.items():
         try:
@@ -158,6 +169,13 @@ def get_converter():
         except (OSError, ValueError) as e:
             raise ValueError(f"{e} Need both original SWFRecomp.js and SWFRecomp.wasm "
                              f"from deployment {REV} in recompiler/. Newer builds are incompatible.") from e
+    have = shutil.which("node")
+    if have:
+        v = subprocess.run([have, "--version"], capture_output=True, text=True).stdout.strip()
+        if v.startswith("v") and int(v[1:].split(".")[0]) >= 20:
+            print(f"Using your Node {v}", flush=True)
+            NODE = Path(have)
+            return
     fetch("https://nodejs.org/dist/v24.19.0/win-x64/node.exe", NODE, NODE_HASH, 128 << 20)
 
 

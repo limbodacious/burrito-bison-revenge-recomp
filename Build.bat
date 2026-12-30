@@ -6,6 +6,12 @@ if "%~1"=="" (
   echo Drag your bbr_k.swf file onto Build.bat.
   goto :stop
 )
+set "OK=import sys,struct;sys.exit(not(sys.version_info>=(3,11) and struct.calcsize('P')==8))"
+rem Use the Python already on this PC if it is new enough.
+set "PY=py -3"
+%PY% -c "%OK%" >nul 2>&1 && goto :build
+set "PY=python"
+%PY% -c "%OK%" >nul 2>&1 && goto :build
 set "PY=pytool\tools\python.exe"
 if exist "%PY%" goto :build
 if not exist pytool mkdir pytool
@@ -15,10 +21,11 @@ echo Downloading a private copy of Python, nothing is installed...
 "%SystemRoot%\System32\tar.exe" -xf pytool\python.zip -C pytool || goto :nopython
 :build
 if exist build\game (
-  "%PY%" -I tools\build_win.py all --jobs 2 || goto :stop
+  %PY% -I tools\build_win.py all --jobs 2 || goto :stop
 ) else (
-  "%PY%" -I tools\from_swf.py "%SWF%" || goto :stop
+  %PY% -I tools\from_swf.py "%SWF%" || goto :stop
 )
+if not defined BBR_KEEP if exist pytool rmdir /s /q pytool
 echo.
 echo Done: build\win\app\BurritoBisonRevenge.exe
 if not defined NOPAUSE (
