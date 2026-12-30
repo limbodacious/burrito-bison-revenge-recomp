@@ -485,6 +485,21 @@ static void spr_save(const SprRec* r, const u32* px, int index)
 	SDL_UnlockMutex(g_spr.lock);
 }
 
+// sprites-start.bin beside the program is what a new player's file starts as: everything a long play has painted.
+static void spr_seed(const char* path)
+{
+	char from[1024];
+	const char *e = getenv("BBR_SPRITES_SEED"), *base = SDL_GetBasePath();
+	if (e != NULL && atoi(e) == 0 && e[0] == '0' && e[1] == 0) return;
+	if (e != NULL && e[0] != 0) snprintf(from, sizeof(from), "%s", e);
+	else snprintf(from, sizeof(from), "%ssprites-start.bin", base != NULL ? base : "");
+	SDL_PathInfo a, b;
+	if (!SDL_GetPathInfo(from, &a)) return;
+	if (SDL_GetPathInfo(path, &b) && b.size >= a.size) return;
+	const int ok = SDL_CopyFile(from, path);
+	fprintf(stderr, "sprites: started from %s (%d MB): %s\n", from, (int) (a.size >> 20), ok ? "ok" : SDL_GetError());
+}
+
 static void spr_open(const WebGPURenderContext* ctx)
 {
 	g_spr.file = -1;
@@ -501,6 +516,7 @@ static void spr_open(const WebGPURenderContext* ctx)
 	char path[1024];
 	if (dir != NULL && dir[0] != 0) snprintf(path, sizeof(path), "%s/sprites.bin", dir);
 	else { dir = SDL_GetBasePath(); snprintf(path, sizeof(path), "%ssprites.bin", dir != NULL ? dir : ""); }
+	spr_seed(path);
 	const u32 want[4] = { SPR_MAGIC, SPR_VERSION, (u32) sizeof(SprRec), 0 };
 	u32 have[4] = {0};
 	g_spr.saved_n = 0;
@@ -1357,12 +1373,13 @@ static void spr_say(void)
 	memset(g_spr.old, 0, sizeof(g_spr.old));
 }
 
-// A new size of the stage (the start, too): what the file has for it goes into the pool, up to half of that. If it has
-// nothing for this size, the shapes it has for another are painted. 0.8 s at most, 0.3 s once the game runs.
+// A new size of the stage (the start, too): what the file has for it goes into the pool, up to 3/4 of that. If it has
+// nothing for this size, the shapes it has for another are painted. 3 s at most (black or the loading bar is on the
+// screen), 0.3 s once the game runs.
 static void spr_ahead(WebGPURenderContext* ctx)
 {
-	const Uint64 until = SDL_GetTicksNS() + (g_spr.ahead++ == 0 ? 800000000ull : 300000000ull);
-	const size_t most = (size_t) g_spr.pages * SPR_PAGE * SPR_HIGH / 2;
+	const Uint64 until = SDL_GetTicksNS() + (g_spr.ahead++ == 0 ? 3000000000ull : 300000000ull);
+	const size_t most = (size_t) g_spr.pages * SPR_PAGE * SPR_HIGH / 4 * 3;
 	size_t px = 0;
 	int any = 0;
 	g_spr.stage[0] = (int) ctx->width; g_spr.stage[1] = (int) ctx->height;
@@ -1407,6 +1424,28 @@ static void spr_ahead(WebGPURenderContext* ctx)
 	g_spr.spent = g_spr.loads = 0;
 }
 
+#if HQM
+// A mask of another shape cuts a sprite, too, by its coverage texture. That is made for each new mask, so only one that
+// has stood still for some pictures is taken.
+static int spr_mask_still(const uint64_t key[2])
+{
+	static struct { uint64_t key[2]; u32 at, still; } was[64];
+	int old = 0;
+	for (int i = 0; i < 64; i++)
+	{
+		if (was[i].key[0] == key[0] && was[i].key[1] == key[1])
+		{
+			if (was[i].at != hqs_clock) { was[i].still = was[i].at + 1 == hqs_clock ? was[i].still + 1 : 0; was[i].at = hqs_clock; }
+			return was[i].still >= 3;
+		}
+		if (was[i].at < was[old].at) old = i;
+	}
+	memcpy(was[old].key, key, sizeof(was[old].key));
+	was[old].at = hqs_clock; was[old].still = 0;
+	return 0;
+}
+#endif
+
 // Whether the open pass can take a sprite now: -1, or why not.
 static int spr_state(WebGPURenderContext* ctx)
 {
@@ -1429,7 +1468,7 @@ static int spr_state(WebGPURenderContext* ctx)
 				box = m->row[r + 1] - m->row[r] == 1 && q[0] == f[0] && q[1] == f[1];
 			}
 		}
-		if (!box) return SPR_MASK;
+		if (!box && !spr_mask_still(m->key)) return SPR_MASK;
 	}
 #endif
 	if (ctx->mask_capture_depth > 0) return SPR_MASK;
@@ -1533,12 +1572,13 @@ static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double 
 	if (g_spr.busy || !spr_begin(ctx)) return 0;
 	const int why = spr_state(ctx);
 	if (why >= 0) return spr_old(why);
+	int masked = 0;   // then the frame is still in kd, as in h, and the item's place is that on the stage
 #if HQM
-	if (hqm_now != NULL) return spr_old(SPR_MASK);   // it is in h
+	masked = hqm_now != NULL;
 #endif
 	const float *cx = spr_cxform(ctx, cxform_id), *t = &hairline_xform[(size_t) transform_id * 16];
 	if (cx == NULL || cx[19] != 0.0f || cx[15] != 1.0f) return spr_old(SPR_COLOUR);
-	if (t[15] != 1.0f || t[11] == 1.0f || !spr_near(kd)) return spr_old(SPR_KIND);
+	if (t[15] != 1.0f || t[11] == 1.0f || (!masked && !spr_near(kd))) return spr_old(SPR_KIND);
 	SprShape* sh = spr_shape(h[0], h[1] | 1ull << 63);
 	if (sh == NULL) return spr_old(SPR_FULL);
 	if (sh->bad) return spr_old(SPR_KIND);
@@ -1627,7 +1667,14 @@ static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double 
 		memcpy(rec.phase, hqs_phase, sizeof(rec.phase));
 		rec.part = -1;
 		sh->known = 1; sh->parts = 1;
+#if HQM
+		const struct HqmMask* mask = hqm_now;   // it cuts the sprite when that is drawn, not here
+		hqm_now = NULL;
+#endif
 		at = spr_raster(ctx, sh, items, &rec, NULL);
+#if HQM
+		hqm_now = mask;
+#endif
 		// hqs_visible has cut the spans: whoever paints them now scans again.
 		if (!text) for (u32 i = 0; i < m; i++) hqs_paths[i].done = 0;
 		if (!text) hqs_sub_n = hqs_row_n = 0;

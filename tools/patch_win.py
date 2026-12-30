@@ -163,11 +163,13 @@ extern void win_dred_start(void), win_dred_device(void), win_dred_check(void);
 #define wgpuTextureRelease(...) (win_dred_check(), wgpuTextureRelease(__VA_ARGS__))
 #define wgpuTextureViewRelease(...) (win_dred_check(), wgpuTextureViewRelease(__VA_ARGS__))
 extern int g_win_gl;   // winport/win_platform.c
+static int g_win_vulkan;
 static void win_gpu_name(WGPUAdapter a)
 {
 	WGPUAdapterInfo i = {0};
 	wgpuAdapterGetInfo(a, &i);
 	g_win_gl = i.backendType == WGPUBackendType_OpenGL;
+	g_win_vulkan = i.backendType == WGPUBackendType_Vulkan;
 	fprintf(stderr, "graphics: %.*s, %s\\n", (int) i.device.length, i.device.data ? i.device.data : "", i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : i.backendType == WGPUBackendType_D3D12 ? "DirectX 12" : g_win_gl ? "OpenGL" : "other");
 	wgpuAdapterInfoFreeMembers(i);
 }

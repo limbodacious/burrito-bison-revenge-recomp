@@ -6,9 +6,10 @@ Runs on render_webgpu.c after patch_spread.apply (it reads that patch's counters
 On OpenGL that wait is not needed: wgpu draws, copies to the window and swaps in one OpenGL context, and the driver
 runs those in the order given, so an unfinished picture cannot be shown. There each frame waits for the one BEFORE it
 instead: the chip draws one frame while the processor makes the next, and no more than two are ever queued.
-Vulkan and DX12 keep the old wait.
+Vulkan does the same since Dec 30: the old wait cost about 10 ms a picture (23 fps in the shop, 34 without it), and no
+wait at all let the chip stall once in 24 s. DX12 keeps the old wait.
 
-BBR_AHEAD=0     the old wait on OpenGL too.
+BBR_AHEAD=0     the old wait on OpenGL and Vulkan too.
 BBR_SCRAMBLE=0  no wait of either kind. It is not BBR_WAIT=1, which waits for every frame."""
 
 # Half of what patch_spread cuts at. Not measured: they only say which frames are waited for.
@@ -59,7 +60,7 @@ static void bbr_scramble_wait(WebGPURenderContext* ctx)
 		const char* e = getenv("BBR_SCRAMBLE"); on = e == NULL || atoi(e) != 0;
 		e = getenv("BBR_AHEAD"); ahead = e == NULL || atoi(e) != 0;
 	}
-	if (on && ahead && g_win_gl) { bbr_ahead_wait(ctx); return; }
+	if (on && ahead && (g_win_gl || g_win_vulkan)) { bbr_ahead_wait(ctx); return; }
 	// the counters still hold this frame: the next one's start clears them
 	if (on && (bbr_spread_cuts != 0 || ((bbr_spread_all_up + bbr_spread_up) >> 10) >= BBR_KB
 	           || bbr_spread_all_drawn + bbr_spread_drawn >= BBR_VERTS))
