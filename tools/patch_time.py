@@ -127,11 +127,20 @@ static void bbr_time_frame(WebGPURenderContext* ctx)   // after the last submit 
 		{
 			const double ms = wgpuQueueGetTimestampPeriod(ctx->queue) / 1e6;
 			uint64_t from = ~0ull, to = 0;
+			double gaps = 0, draws = 0;
+			char big[1024] = "";
+			size_t big_n = 0;
 			for (u32 i = 0; i < g_time.n; i++)
 			{
 				if (t[i] < from) from = t[i];
 				if (t[i] > to) to = t[i];
 				const BbrStamp* s = &g_time.at[i];
+				if (i > 0 && t[i] > t[i - 1])
+				{
+					const double d = (double) (t[i] - t[i - 1]) * ms;
+					if (s->prev == ~0u) gaps += d; else draws += d;
+					if (d > 1.0 && big_n < 700) big_n += (size_t) snprintf(big + big_n, sizeof(big) - big_n, " %.1f %s%s%s", d, s->prev == ~0u ? g_time.at[i - 1].pass : "", s->prev == ~0u ? ">" : "", s->pass);
+				}
 				if (s->prev == ~0u || t[i] < t[s->prev]) continue;
 				u32 k = 0;
 				while (k < g_time.sums && (g_time.sum[k].pipe != s->pipe || strcmp(g_time.sum[k].pass, s->pass) != 0)) k++;
@@ -140,6 +149,7 @@ static void bbr_time_frame(WebGPURenderContext* ctx)   // after the last submit 
 				g_time.sum[k].ms += (double) (t[i] - t[s->prev]) * ms; g_time.sum[k].draws++; g_time.sum[k].corners += s->n;
 			}
 			g_time.total += (double) (to - from) * ms;
+			fprintf(stderr, "time: one picture %.1f ms, %u steps: between passes %.1f, drawing %.1f. Big:%s\n", (double) (to - from) * ms, g_time.n, gaps, draws, big);
 			g_time.shots++;
 		}
 		else fprintf(stderr, "time: the times could not be read\n");

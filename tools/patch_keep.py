@@ -913,6 +913,38 @@ static uint64_t keep_seg_sum(const WebGPURenderContext* ctx, const KeepSeg* s)
 	return h != 0 ? h : 1;
 }
 
+// BBR_KEEP_LOG=2: what made a layer be painted again, at most 400 lines.
+static void keep_why(const WebGPURenderContext* ctx, const KeepSeg* s, uint64_t h)
+{
+	static struct { uint64_t base, fixed; u32 n; uint64_t* one; } was[SIDE_MAX];
+	static int lines = 0;
+	const int k = s->set;
+	if (lines >= 400) return;
+	if (k < 0 || h == 0) { lines++; fprintf(stderr, "[keep] picture %u, layer %d: never kept (forced %d, %u commands)\n", g_up_frame, k, s->force, s->op_end - s->op); return; }
+	const u32 n = s->to - s->from;
+	uint64_t* now = (uint64_t*) malloc((n + 1) * sizeof(*now));
+	if (now == NULL) return;
+	KeepSeg t = *s;
+	t.h = 1;
+	u32 diff = 0, first = 0;
+	for (u32 i = 0; i < n; i++)
+	{
+		t.from = s->from + i; t.to = t.from + 1;
+		now[i] = keep_static == was[k].fixed || was[k].one == NULL ? keep_seg_sum(ctx, &t) : 0;
+		if (was[k].one != NULL && i < was[k].n && now[i] != 0 && now[i] != was[k].one[i] && diff++ == 0) first = i;
+	}
+	if (was[k].one != NULL && g_keep.age[k] < KEEP_AGE)
+	{
+		const KeepRead* r = n != 0 ? &g_keep.read[s->from + first] : NULL;
+		lines++;
+		fprintf(stderr, "[keep] picture %u, layer %d, %u commands: %s%s reads %u then %u, %u differ, first %u: kind %d at %u, %u long, age %u\n", g_up_frame, k, s->op_end - s->op,
+		        was[k].base != s->h ? "commands differ," : "", was[k].fixed != keep_static ? " unseen buffer written," : "", was[k].n, n, diff, first,
+		        r ? r->kind : -1, r ? r->a : 0, r ? r->b : 0, g_keep.age[k]);
+	}
+	free(was[k].one);
+	was[k].one = now; was[k].n = n; was[k].base = s->h; was[k].fixed = keep_static;
+}
+
 // Puts one command list with the layers that have to run, in order, into `out`. After up_flush, before the stage's own.
 static size_t keep_take(WebGPURenderContext* ctx, WGPUCommandBuffer* out, size_t n)
 {
@@ -939,6 +971,7 @@ static size_t keep_take(WebGPURenderContext* ctx, WGPUCommandBuffer* out, size_t
 		}
 		else
 		{
+			if (hand_env("BBR_KEEP_LOG") > 1) keep_why(ctx, s, h);
 			if (enc == NULL) enc = wgpuDeviceCreateCommandEncoder(ctx->device, NULL);
 			tape_play(enc, s->op, s->op_end);
 			g_keep.painted++;

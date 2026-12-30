@@ -22,6 +22,7 @@ def patch(rel, *steps):
     import patch_wide; t = patch_wide.apply(rel, t)   # BBR_WIDE
     t = patch_lowmem.apply(rel, t)   # BBR_LOWMEM, BBR_MEMLOG
     import patch_wide_game; t = patch_wide_game.apply(rel, t)   # BBR_WIDE: the bison's run-off
+    import patch_layer; t = patch_layer.apply(rel, t)   # BBR_LAYER
     import patch_lowgfx; t = patch_lowgfx.apply(rel, t)   # low_graphics
     o = OUT / pathlib.Path(rel).name
     if not o.exists() or o.read_text(encoding="utf-8") != t: o.write_text(t, encoding="utf-8", newline="\n")
