@@ -202,12 +202,19 @@ static void bbr_still(Avm2Context* ctx, Avm2Object* o)   // a clip and all in it
 	for (uint32_t i = 0; c != NULL && i < c->render_len; i++) bbr_still(ctx, c->render_list[i]);
 }
 
+// The first pictures are slow to make, and steps are skipped to catch up: the slide would start in its middle.
+#define BAR_WAIT 12
+static int g_bbr_bar_wait = BAR_WAIT;
+int bbr_bar_waits(void) { return g_bbr_load <= 0; }
+
 // One tick of the bar. Returns 0 when it is over (or cannot be shown).
 static int bbr_bar_step(Avm2Context* ctx)
 {
 	Avm2Object* pre = bbr_child(ctx, g_bbr_intro, "preloader");
 	Avm2DisplayObjectExt* p = pre != NULL ? avm2_display_ext_of(ctx, pre) : NULL;
-	const int t = g_bbr_load++;
+	const int waits = g_bbr_bar_wait > 0;
+	if (waits) g_bbr_bar_wait--;
+	const int t = waits ? 0 : g_bbr_load++;
 	if (p == NULL || p->timeline == NULL || t >= BAR_IN + BAR_FILL + BAR_FULL) return 0;
 
 	// The other clips have no code here to stop them: the ad box off the screen, the two logos at rest.
@@ -217,7 +224,7 @@ static int bbr_bar_step(Avm2Context* ctx)
 	for (uint32_t i = 0; i < x->render_len; i++)
 		if (x->render_list[i] != pre && x->render_list[i] != ads) bbr_still(ctx, x->render_list[i]);
 
-	if (t == 0) { run_goto(ctx, pre, 54, 0); p->playing = 1; }   // "noAds": the logo drops, the bar slides in
+	if (t == 0) { run_goto(ctx, pre, 54, 0); p->playing = !waits; }   // "noAds": the logo drops, the bar slides in
 	if (p->current_frame >= 91) p->playing = 0;                  // its stop(); 92 on is the PLAY button
 
 	int percent = t <= BAR_IN ? 0 : (t - BAR_IN) * 100 / BAR_FILL;

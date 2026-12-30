@@ -37,6 +37,7 @@ static const Choice choices[] = {
 	{ "low_graphics", "0", "BBR_LOWGFX", NULL }, { "low_graphics", "1", "BBR_LOWGFX", "1" },
 	{ "widescreen", "0", "BBR_WIDE", "0" }, { "widescreen", "1", "BBR_WIDE", "1" },
 	{ "sharp_art", "1", "BBR_ART", NULL }, { "sharp_art", "0", "BBR_ART", "0" },
+	{ "sharp_background", "1", "BBR_LIVE", NULL }, { "sharp_background", "0", "BBR_LIVE", "0" },
 	{ "flight_timer", "auto", "BBR_TIMER", NULL }, { "flight_timer", "1", "BBR_TIMER", "1" }, { "flight_timer", "0", "BBR_TIMER", "0" },
 	{ "smooth_drawing", "0", "BBR_SMOOTH", NULL }, { "smooth_drawing", "1", "BBR_SMOOTH", "auto" },
 };
@@ -54,6 +55,7 @@ static const char defaults[] =
 	"show_fps = 0           ; 1 = print the frame rate to the log\r\n"
 	"debug_console = 0      ; 1 = show the window with the debug text when the game starts\r\n"
 	"sharp_art = 1          ; bitmap pictures (splats, bears, coins, bills, paper) smooth or sharper; 0 = all as in Flash\r\n"
+	"sharp_background = 1   ; walls, stands and ground sharp at any size; 0 = softer pictures, lighter on a slow PC\r\n"
 	"flight_timer = auto    ; auto = as in Flash, after the game is beaten; 1 = always, 0 = never\r\n"
 	"game_speed = 100       ; percent, 50 to 100; lower = the whole game runs slower\r\n"
 	"mute = 0\r\n"

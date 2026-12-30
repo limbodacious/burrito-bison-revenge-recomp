@@ -4,7 +4,8 @@ What is drawn is painted once by the processor, from the same scan as hqs_*, int
 premultiplied, with its smooth edges. After that it is one box a picture, wherever it moves, turns or fades.
 - In the same place (or whole pixels away) it is copied 1:1. Moved by part of a pixel, turned or scaled: linear.
 - Painted again when it is more than 8 % larger than painted (or under 72 %), and once more when it has come to rest.
-- Larger than a page: only what shows on the stage, once it rests. Faded with paints over each other: one box a paint.
+- Larger than a page (walls, stands, ground): in tiles of 504 px, each painted once when it first shows (spr_tiles). At rest
+  what shows is painted as one. Faded with paints over each other: one box a paint.
 - Text and drawings of the drawing API: a sprite for each content and place, from the third picture on.
 - Shapes that stand still beside each other for four pictures are one sprite (they wait in g_spr.wait until
   something else is drawn or changed: spr_sync). As soon as one of them moves they are drawn one by one again.
@@ -18,6 +19,7 @@ import re
 
 DECL = """#if MSAA_SAMPLES != 1 && HIGH_SCAN
 static void spr_create(WebGPURenderContext* ctx, WGPURenderPipelineDescriptor rp, const WGPUDepthStencilState* masked);   // patch_sprites.py
+static int spr_only_on = 0, spr_only[4];   // a scan for tiles: only these sub-pixels are asked for (hqs_begin)
 static void spr_note_cxform(u32 slot, const float* cx);
 static void spr_close(void);
 static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double kd[7], u32 transform_id, u32 cxform_id, int text);
@@ -57,6 +59,7 @@ typedef struct
 	u32 held, seen, seen_at, painted, wait;
 	float box[4];
 	struct { double k[6]; u32 at, still; } was[4];
+	double tiled[2];   // the scale it was last drawn at in tiles
 } SprShape;
 typedef struct
 {
@@ -86,7 +89,7 @@ static struct
 	SprEl* wait; int wait_n, busy;
 	const void* data; size_t data_size;   // all of it goes when it changes
 	u32 clock; int spent, loads, item_at;
-	u32 painted, loaded, drawn, whole, inside, old[SPR_WHY]; Uint64 said;
+	u32 painted, loaded, drawn, whole, inside, tiles, old[SPR_WHY]; Uint64 said;
 	// The file
 	int file, quit, stage[2], size[2], ahead; u32 size_at;   // file: 0 not opened yet, 1 open, -1 none. stage: read ahead for it; size: now
 	uint64_t sum;
@@ -701,8 +704,15 @@ static int spr_items(size_t n)
 
 // Paints items [0, m) of hqs_items, placed by spr_k. rec: k, phase and part as they are to be kept.
 // clip: x0, y0, x1, y1 or NULL. The new item, or -1.
+#define SPR_TILE 504                   // with 2 px more and 2 clear ones all round: 512, 16 on a page
+#define SPR_TILE_PART 1000000          // part of a tile: this + 1000 * (row + 500) + column + 500
+static int spr_resolved = 0;           // tiles after the first: hqs_visible has been over these items
+
 static int spr_raster(WebGPURenderContext* ctx, SprShape* sh, u32 m, SprRec* rec, const int* clip)
 {
+	const int tile = rec->part >= SPR_TILE_PART ? rec->part : 0;
+	int none = 0;
+	if (tile) rec->part = -1;
 	int x0 = 0x7FFFFFFF, x1 = -0x7FFFFFFF, y0 = 0x7FFFFFFF, y1 = -0x7FFFFFFF;
 	for (u32 i = 0; i < m; i++)
 	{
@@ -727,18 +737,20 @@ static int spr_raster(WebGPURenderContext* ctx, SprShape* sh, u32 m, SprRec* rec
 		if (y0 < clip[1]) { y0 = clip[1]; rec->cut |= 2; }
 		if (x1 > clip[2]) { x1 = clip[2]; rec->cut |= 4; }
 		if (y1 > clip[3]) { y1 = clip[3]; rec->cut |= 8; }
-		if (x1 <= x0 || y1 <= y0) return -1;
+		if (x1 <= x0 || y1 <= y0) { if (!tile) return -1; none = 1; x0 = clip[0]; y0 = clip[1]; x1 = x0 + 1; y1 = y0 + 1; }
 	}
-	const int w = x1 - x0, W = w + 4, H = y1 - y0 + 4;   // two clear pixels all round
+	const int w = x1 - x0;
+	int W = w + 4, H = y1 - y0 + 4;   // two clear pixels all round
 	if (W > SPR_PAGE || H > SPR_HIGH) return -1;
 	// Of the items that are painted together each sub-pixel belongs to the topmost.
-	if (rec->part < 0)
+	if (rec->part < 0 && !(tile && spr_resolved))
 		for (u32 a = 0, i = 1; i <= m; i++)
 			if (i == m || hqs_items[i].breaks)
 			{
 				if (i - a > 1 && !hqs_visible(hqs_items + a, i - a)) return -1;
 				a = i;
 			}
+	if (tile) spr_resolved = 1;
 	if (rec->part >= 0)
 	{
 		u32 a = 0, b;
@@ -761,7 +773,7 @@ static int spr_raster(WebGPURenderContext* ctx, SprShape* sh, u32 m, SprRec* rec
 	float (*pic)[4] = g + w;
 	memset(px, 0, (size_t) W * (size_t) H * sizeof(u32));
 	memset(n, 0, ((size_t) w + 2) * sizeof(int));
-	for (int y = y0; y < y1; y++)
+	for (int y = y0; y < y1 && !none; y++)
 	{
 		int from = w, to = 0;   // what of the group's row is used
 		memset(g, 0, 2 * (size_t) w * sizeof(*g));
@@ -810,6 +822,14 @@ static int spr_raster(WebGPURenderContext* ctx, SprShape* sh, u32 m, SprRec* rec
 			for (int j = 0; j < 4; j++) { const int v = (int) (pic[x][j] + 0.5f); c[j] = v < 0 ? 0u : v > 255 ? 255u : (u32) v; }
 			o[x] = c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
 		}
+	}
+	if (tile)
+	{
+		size_t i = 0;
+		const size_t all = (size_t) W * (size_t) H;
+		while (i < all && px[i] == 0) i++;
+		if (i == all) W = H = 4;   // an empty tile: nothing is drawn for it
+		rec->part = tile;
 	}
 	SprItem it = {0};
 	it.w = W; it.h = H; it.x0 = x0 - 2; it.y0 = y0 - 2;
@@ -1198,6 +1218,131 @@ static void spr_put(WebGPURenderContext* ctx, const SprItem* it, const double* k
 	g_spr.drawn++;
 }
 
+// The tile at row ty, column tx of a shape at this scale: its place in the pool, from the file if need be, or -1.
+static int spr_tile_at(WebGPURenderContext* ctx, SprShape* sh, const double kd[6], int part)
+{
+	#define SPR_SAME(k) (fabs((k)[0] - kd[0]) < 1e-5 && fabs((k)[4] - kd[4]) < 1e-5 && fabs((k)[1]) < 1e-9 && fabs((k)[3]) < 1e-9)
+	for (int i = sh->first; i != 0; i = g_spr.item[i - 1].next)
+		if (g_spr.item[i - 1].part == part && SPR_SAME(g_spr.item[i - 1].k)) return i - 1;
+	if (g_spr.file != 1 || g_spr.loads >= SPR_LOADS) return -1;
+	int at = -1;
+	SprRec key = {0};
+	key.a = sh->a; key.b = sh->b;
+	SDL_LockMutex(g_spr.lock);
+	for (int i = g_spr.heads[spr_head_of(&key)]; i != 0 && at < 0; i = g_spr.saved[i - 1].next)
+	{
+		const SprSaved* s = &g_spr.saved[i - 1];
+		if (s->at > 0 && s->r.a == sh->a && s->r.b == sh->b && s->r.part == part && SPR_SAME(s->r.k)) at = i - 1;
+	}
+	SDL_UnlockMutex(g_spr.lock);
+	#undef SPR_SAME
+	return at >= 0 ? spr_load(ctx, sh, at) : -1;
+}
+
+// A shape larger than a page, moved along: a grid of tiles that starts at the shape's own origin, so that they stay good
+// wherever it goes. All of them lie on the shape by the same numbers: neighbours share their edge to the last bit.
+static int spr_tiles(WebGPURenderContext* ctx, SprShape* sh, const SprEl* e)
+{
+	#define SPR_SHOWN 40
+	const double* kd = e->kd;
+	if (ctx->offscreen_depth != 0 || kd[1] != 0.0 || kd[3] != 0.0 || kd[0] == 0.0 || kd[4] == 0.0) return 0;
+	if (e->times < 0.999f && (!sh->known || sh->over)) return 0;
+	if (sh->tiled[0] != kd[0] || sh->tiled[1] != kd[4]) { sh->tiled[0] = kd[0]; sh->tiled[1] = kd[4]; return 0; }   // it grows
+	int from[2], to[2];
+	const int size[2] = { (int) ctx->width, (int) ctx->height };
+	for (int c = 0; c < 2; c++)
+	{
+		const double o = e->frame[c] + kd[2 + 3 * c];   // where its origin is
+		const double lo = fmax(e->box[c], -1.0) - o, hi = fmin(e->box[2 + c], size[c] + 1.0) - o;
+		if (hi <= lo) return 1;   // nothing of it shows
+		from[c] = (int) floor(lo / SPR_TILE); to[c] = (int) floor(hi / SPR_TILE);
+		if (from[c] < -499 || to[c] > 499) return 0;
+	}
+	const int nx = to[0] - from[0] + 1, n = nx * (to[1] - from[1] + 1);
+	if (n > SPR_SHOWN) return 0;
+	int at[SPR_SHOWN], need = 0, only[4] = { 0x3FFFFFFF, 0x3FFFFFFF, -0x3FFFFFFF, -0x3FFFFFFF };
+	const double k[7] = { kd[0], 0.0, 0.0, 0.0, kd[4], 0.0, kd[6] };
+	#define SPR_CLIP(i) const int X = (from[0] + (i) % nx) * SPR_TILE, Y = (from[1] + (i) / nx) * SPR_TILE; \
+		const int clip[4] = { X - 2, Y - 2, X + SPR_TILE + 2, Y + SPR_TILE + 2 }
+	for (int i = 0; i < n; i++)
+	{
+		at[i] = spr_tile_at(ctx, sh, kd, SPR_TILE_PART + 1000 * (from[1] + i / nx + 500) + from[0] + i % nx + 500);
+		if (at[i] >= 0) { g_spr.shelf[g_spr.item[at[i]].page][g_spr.item[at[i]].y / 16].used = hqs_clock; continue; }
+		SPR_CLIP(i);
+		need++;
+		for (int c = 0; c < 2; c++) { if (clip[c] < only[c]) only[c] = clip[c]; if (clip[2 + c] > only[2 + c]) only[2 + c] = clip[2 + c]; }
+	}
+	if (need != 0)
+	{
+		if (hqs_clock < sh->wait) return 0;
+		// One scan for all that are missing.
+		#if HQM
+		const struct HqmMask* mask = hqm_now;
+		hqm_now = NULL;
+		#endif
+		const int frame[2] = { hqs_frame[0], hqs_frame[1] }, phase[2] = { hqs_phase[0], hqs_phase[1] };
+		double q[7];
+		int go[2], over = 0, parts = 1, ok = 1;
+		memcpy(q, k, sizeof(q));
+		for (int c = 0; c < 2; c++)
+		{
+			const int s = (int) lqs_rhe(-lqs_stage_o[c]);
+			go[c] = s >> 2;
+			q[2 + 3 * c] = -go[c];
+			hqs_frame[c] = go[c]; hqs_phase[c] = s & 3;
+		}
+		hqs_sub_n = hqs_row_n = 0;
+		lqs_curves_none();
+		for (int c = 0; c < 4; c++) spr_only[c] = 4 * (only[c] - go[c & 1]) + (c < 2 ? -16 : 16);   // the scan leaves out the rest
+		spr_only_on = 1;
+		const u32 m = spr_scan(ctx, e->offset, e->n, q, e->scale, 0, 0, go[0], go[1], &over, &parts);
+		spr_only_on = 0;
+		if (m == 0) { sh->bad = 1; ok = 0; }
+		else
+		{
+			sh->known = 1; sh->over = over; sh->parts = parts;
+			memcpy(spr_k[0], k, 6 * sizeof(double));
+			spr_resolved = 0;
+			for (int i = 0; i < n && ok; i++)
+			{
+				if (at[i] >= 0) continue;
+				SPR_CLIP(i);
+				SprRec rec;
+				memset(&rec, 0, sizeof(rec));
+				memcpy(rec.k, k, sizeof(k));
+				rec.k[7] = e->scale;
+				rec.phase[0] = rec.phase[1] = -1;
+				rec.part = SPR_TILE_PART + 1000 * (from[1] + i / nx + 500) + from[0] + i % nx + 500;
+				if ((at[i] = spr_raster(ctx, sh, m, &rec, clip)) < 0) { ok = 0; sh->wait = hqs_clock + 30; }
+				else g_spr.shelf[g_spr.item[at[i]].page][g_spr.item[at[i]].y / 16].used = hqs_clock;
+			}
+		}
+		memcpy(hqs_frame, frame, sizeof(frame));
+		memcpy(hqs_phase, phase, sizeof(phase));
+		#if HQM
+		hqm_now = mask;
+		#endif
+		if (!ok || (e->times < 0.999f && over)) return 0;
+	}
+	if (!dyn_vtx_room(ctx, (u32) (6 * n))) return 0;
+	for (int i = 0; i < n; i++)
+	{
+		SprItem it = g_spr.item[at[i]];
+		if (it.w <= 4) continue;
+		SPR_CLIP(i);
+		(void) clip;
+		const int L = it.x0 + 1 > X ? it.x0 + 1 : X, T = it.y0 + 1 > Y ? it.y0 + 1 : Y;
+		const int R = it.x0 + it.w - 1 < X + SPR_TILE ? it.x0 + it.w - 1 : X + SPR_TILE, B = it.y0 + it.h - 1 < Y + SPR_TILE ? it.y0 + it.h - 1 : Y + SPR_TILE;
+		if (R <= L || B <= T) continue;
+		it.x += L - it.x0 - 1; it.y += T - it.y0 - 1;
+		it.x0 = L - 1; it.y0 = T - 1; it.w = R - L + 2; it.h = B - T + 2;
+		spr_put(ctx, &it, k, e->transform_id, e->cxform_id);
+	}
+	g_spr.tiles++;
+	#undef SPR_CLIP
+	return 1;
+}
+
 // Draws the shapes el[0 .. n), which sh stands for, as one box (or one for each layer of paint). 0 = not.
 static int spr_set(WebGPURenderContext* ctx, SprShape* sh, SprEl* el, int n)
 {
@@ -1215,6 +1360,7 @@ static int spr_set(WebGPURenderContext* ctx, SprShape* sh, SprEl* el, int n)
 	if (!split)
 	{
 		at[0] = spr_get(ctx, sh, el, n, -1, still, box, &why, &exact[0]);
+		if (at[0] < 0 && n == 1 && (box[2] - box[0] > SPR_PAGE - 8 || box[3] - box[1] > SPR_HIGH - 8) && spr_tiles(ctx, sh, el)) return 1;
 		if (at[0] < 0) return n == 1 ? spr_old(why) : 0;
 		split = fades && sh->over;
 	}
@@ -1369,10 +1515,10 @@ static void spr_say(void)
 	if (now - g_spr.said < 1000000000ull) return;
 	g_spr.said = now;
 	const u32* o = g_spr.old;
-	fprintf(stderr, "sprites: painted %u, from the file %u, drawn %u (%u of them whole objects, %u shapes); old way: own drawing %u, layer %u, mask %u, blend %u, colour %u, kind %u, too big %u, new %u, changes too fast %u, no room %u\n",
+	fprintf(stderr, "sprites: painted %u, from the file %u, drawn %u (%u of them whole objects, %u shapes); old way: own drawing %u, layer %u, mask %u, blend %u, colour %u, kind %u, too big %u (in tiles %u), new %u, changes too fast %u, no room %u\n",
 	        g_spr.painted, g_spr.loaded, g_spr.drawn, g_spr.whole, g_spr.inside, o[SPR_DYNAMIC], o[SPR_LAYER], o[SPR_MASK], o[SPR_BLEND],
-	        o[SPR_COLOUR], o[SPR_KIND], o[SPR_BIG], o[SPR_NEW], o[SPR_FAST], o[SPR_FULL]);
-	g_spr.painted = g_spr.loaded = g_spr.drawn = g_spr.whole = g_spr.inside = 0;
+	        o[SPR_COLOUR], o[SPR_KIND], o[SPR_BIG], g_spr.tiles, o[SPR_NEW], o[SPR_FAST], o[SPR_FULL]);
+	g_spr.painted = g_spr.loaded = g_spr.drawn = g_spr.whole = g_spr.inside = g_spr.tiles = 0;
 	memset(g_spr.old, 0, sizeof(g_spr.old));
 }
 
@@ -1693,6 +1839,9 @@ static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double 
 '''
 
 STEPS = [
+    ("\t\tlqs_x0 = lqs_y0 = -16384; lqs_x1 = lqs_y1 = 16384;\n\t}\n",
+     "\t\tlqs_x0 = lqs_y0 = -16384; lqs_x1 = lqs_y1 = 16384;\n\t}\n"
+     "\tif (spr_only_on) { lqs_x0 = spr_only[0]; lqs_y0 = spr_only[1]; lqs_x1 = spr_only[2]; lqs_y1 = spr_only[3]; }\n"),
     # the names that are needed before the code
     ("static WGPURenderPipeline draw_pipeline(const WebGPURenderContext* ctx, int stencil)\n",
      DECL + "static WGPURenderPipeline draw_pipeline(const WebGPURenderContext* ctx, int stencil)\n"),

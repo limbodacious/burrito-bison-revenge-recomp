@@ -112,6 +112,18 @@ patch("RecompiledABC/abc5_methods.c", [
 	sp--; if (bbr_timer != NULL && (bbr_timer[0] == '0' || bbr_timer[0] == '1') ? bbr_timer[0] == '0' : !avm2_to_boolean_fast(stk[sp])) goto op_436;
 """)], "BBR-TIMER")
 import patch_wide_game; patch_wide_game.apply_game(patch)   # BBR_WIDE: the arena's stands
+# always: a gate's pieces come out of the gate itself. MiniDoor.open3 puts them where Bison is, which at speed is well past it
+# (the way out is touched from 2447 units on, the drawing ends at 2588; its right crack is at 2537).
+patch("RecompiledABC/abc380_methods.c", [
+    ("\t// 662: SetPropertyStatic mn[40] x\n",
+     """\t{   // BBR-PIECES
+\t\tbool found = false;
+\t\tconst double end = avm2_coerce_to_number(act->ctx, avm2_get_public_property(act->ctx, loc[0], "x", 1, &found)) + 2537.0;
+\t\tif (found && avm2_coerce_to_number(act->ctx, stk[sp - 1]) > end) stk[sp - 1] = avm2_number(end);
+\t}
+\t// 662: SetPropertyStatic mn[40] x
+"""),
+    ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nextern Avm2Value avm2_get_public_property(Avm2Context*, Avm2Value, const char*, size_t, bool*);\n')], "BBR-PIECES")
 import patch_bake; patch_bake.apply_game(patch)   # sharp_art (BBR_ART): sharper moving pictures
 if silent:
     H ="\tavm2_setup_locals(loc, 6, act, 28);\n"
