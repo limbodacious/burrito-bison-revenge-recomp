@@ -35,13 +35,17 @@ static const Choice choices[] = {
 	{ "freeze_fix", "0", "BBR_FREEZEFIX", NULL }, { "freeze_fix", "1", "BBR_FREEZEFIX", "1" }, { "freeze_fix", "gl", "BBR_FREEZEFIX", "gl" },
 	{ "low_memory", "0", "BBR_LOWMEM", NULL }, { "low_memory", "1", "BBR_LOWMEM", "1" },
 	{ "low_graphics", "0", "BBR_LOWGFX", NULL }, { "low_graphics", "1", "BBR_LOWGFX", "1" },
-	{ "widescreen", "0", "BBR_WIDE", NULL }, { "widescreen", "1", "BBR_WIDE", "1" },
+	{ "widescreen", "0", "BBR_WIDE", "0" }, { "widescreen", "1", "BBR_WIDE", "1" },
+	{ "sharp_art", "1", "BBR_ART", NULL }, { "sharp_art", "0", "BBR_ART", "0" },
+	{ "flight_timer", "auto", "BBR_TIMER", NULL }, { "flight_timer", "1", "BBR_TIMER", "1" }, { "flight_timer", "0", "BBR_TIMER", "0" },
+	{ "smooth_drawing", "0", "BBR_SMOOTH", NULL }, { "smooth_drawing", "1", "BBR_SMOOTH", "auto" },
 };
 
 static const char defaults[] =
 	"; Burrito Bison Revenge settings. Change a value, then start the game again.\r\n"
 	"; Window size and fullscreen are set in the game (F9, F11) and kept in window.ini.\r\n"
 	"\r\n"
+	"widescreen = 1         ; 16:9 picture; 0 = 3:2 as in Flash\r\n"
 	"renderer = auto        ; auto, vulkan, dx12, opengl, software\r\n"
 	"smoothing = full       ; full = edges as Flash draws them, plain = lighter on the graphics chip\r\n"
 	"fast_smoothing = 1     ; 0 = the older way of drawing full smoothing\r\n"
@@ -49,6 +53,9 @@ static const char defaults[] =
 	"vsync = 1\r\n"
 	"show_fps = 0           ; 1 = print the frame rate to the log\r\n"
 	"debug_console = 0      ; 1 = show the window with the debug text when the game starts\r\n"
+	"sharp_art = 1          ; bitmap pictures (splats, bears, coins, bills, paper) smooth or sharper; 0 = all as in Flash\r\n"
+	"flight_timer = auto    ; auto = as in Flash, after the game is beaten; 1 = always, 0 = never\r\n"
+	"game_speed = 100       ; percent, 50 to 100; lower = the whole game runs slower\r\n"
 	"mute = 0\r\n"
 	"skip_intro = 0\r\n"
 	"loading_bar = 1\r\n"
@@ -72,7 +79,7 @@ static const char defaults[] =
 	"low_graphics = 0       ; 1 = no edge smoothing, glows, blurs or shadows, and gentler on the graphics chip\r\n"
 	"freeze_fix = 0         ; 1 or gl = two tries at the freeze\r\n"
 	"low_memory = 0         ; 1 = use less memory\r\n"
-	"widescreen = 0         ; 1 = wider picture (16:9)\r\n";
+	"smooth_drawing = 0     ; 1 = extra pictures between the game's steps; it steps aside when the PC is busy\r\n";
 
 static char* word(char* s)   // trimmed, lower case
 {
@@ -81,6 +88,14 @@ static char* word(char* s)   // trimmed, lower case
 	while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = 0;
 	for (char* p = s; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
 	return s;
+}
+
+// Widescreen is on when the file does not say (the first start, or a file without the row). win_wide.c takes an
+// unset switch as off, and test runs count on that.
+static void wide_default(void)
+{
+	if (getenv("BBR_WIDE") || getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP")) return;
+	_putenv_s("BBR_WIDE", "1");
 }
 
 // Before every start-up reader of these switches (win_hidebox.c): those have no number, so they run after 102.
@@ -97,6 +112,7 @@ __attribute__((constructor(102))) static void settings_load(void)
 	{
 		if (getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP")) return;   // test runs leave nothing behind
 		if ((f = bbr_open(path, "wbx")) != NULL) { fputs(defaults, f); fclose(f); }
+		wide_default();
 		return;
 	}
 	const int all = getenv("BBR_MONEY_BUTTON") != NULL;   // set outside the file
@@ -129,6 +145,14 @@ __attribute__((constructor(102))) static void settings_load(void)
 			}
 			continue;
 		}
+		if (strcmp(key, "game_speed") == 0)   // a percent
+		{
+			const int percent = atoi(value);
+			char number[12];
+			snprintf(number, sizeof(number), "%d", percent);
+			if (percent >= 50 && percent <= 100 && getenv("BBR_SPEED") == NULL) _putenv_s("BBR_SPEED", number);
+			continue;
+		}
 		for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); i++)
 		{
 			const Choice* c = &choices[i];
@@ -139,6 +163,7 @@ __attribute__((constructor(102))) static void settings_load(void)
 		}
 	}
 	fclose(f);
+	wide_default();
 	if (getenv("BBR_GPU") == NULL)   // the graphics froze here before (win_recover.c)
 	{
 		wcscpy(slash + 1, L"opengl-after-freeze.txt");

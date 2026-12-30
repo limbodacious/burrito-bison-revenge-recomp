@@ -1,4 +1,4 @@
-"""The program's icon: the hero's head, cut out of a drawing in the player's own game file. Nothing but Python.
+"""The program's icon: the hero's head from the shop, drawn from the player's own game file. Nothing but Python.
 Writes build/win/icon/bison.ico, which build_win.py puts in the program. usage: python -I tools/make_icon.py"""
 import struct, sys, zlib
 from pathlib import Path
@@ -6,33 +6,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from swf_art import Movie, draw
 
 ROOT = Path(__file__).resolve().parent.parent
-SHAPE, VIEW, N = 208, (0.34, 0.09, 0.29), 960          # the drawing with the jeep, and where its head is
-LINE, WIDE = (51, 51, 51), 44                          # the outline's colour, and its width in dots
-# one dot inside each area of the head: hair, mask, horns, eyes, mouth
-SEEDS = ((350, 250), (650, 250), (500, 550), (165, 420), (380, 410), (800, 360), (80, 500), (330, 705), (580, 690), (620, 732), (470, 825))
+SHAPE, N = 1783, 960          # the hero's head as the shop shows it, one drawing on nothing
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
 def head(raw):
-    m = Movie(raw); art = m.art(SHAPE); px = draw(art, N, 1, VIEW)
-    dots = [px[i:i + 4] for i in range(0, len(px), 4)]
-    line = bytes(LINE) + b"\xff"
-    # the head is every coloured area reached from SEEDS without crossing a line
-    keep = bytearray(N * N); todo = []
-    def pour(x, y):
-        i = y * N + x
-        if dots[i] != line and dots[i][3] and not keep[i]: keep[i] = 1; todo.append(i)
-        while todo:
-            i = todo.pop()
-            for j in (i - 1, i + 1, i - N, i + N):
-                if 0 <= j < N * N and not keep[j] and dots[j] != line and dots[j][3]: keep[j] = 1; todo.append(j)
-    for x, y in SEEDS: pour(x, y)
-    # plus the line around it: up to its own width away
-    far = [0 if k else 999 for k in keep]
-    for order, near in ((range(N * N), ((-1, 1), (-N, 1), (-N - 1, 1.41), (-N + 1, 1.41))), (range(N * N - 1, -1, -1), ((1, 1), (N, 1), (N + 1, 1.41), (N - 1, 1.41)))):
-        for i in order:
-            if far[i]: far[i] = min([far[i]] + [far[i + d] + w for d, w in near if 0 <= i + d < N * N])
-    return [d if k or (d == line and f <= WIDE) else b"\0\0\0\0" for d, k, f in zip(dots, keep, far)]
+    px = draw(Movie(raw).art(SHAPE), N, 1)
+    return [px[i:i + 4] for i in range(0, len(px), 4)]
 
 
 def shrink(dots, size):

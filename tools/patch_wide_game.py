@@ -3,9 +3,10 @@
 - apply_game(patch), generated C of visual/ScrollingLayer.as:
   * onParallaxChange puts the arena's middle layer ("midLayer") at stage x 0: now -80;
   * scroll() holds the still backdrop (yOnly, 1008 wide from stage x 0) there: now -70, to 938.
-- apply(rel, text), avm2_display.c, drawing only: MainChar's "finishedAnim" (frames 839-877, mirrored, so
-  he runs left) ends visible. Over those frames the picture of him is moved left until his last pose is
-  10 units beyond the wide picture. Order with patch_wide.py does not matter."""
+- apply(rel, text), avm2_display.c, drawing only: MainChar runs off to the left (he is mirrored) at the end
+  of "prepareForScavenge" (frames 335-373, then it stops) and of "finishedAnim" (839-877), and both end
+  visible. Over those frames the picture of him is moved left until his last pose is 10 units beyond the
+  wide picture; it stays there while he is held on the last frame. Order with patch_wide.py does not matter."""
 
 FILES = ["avm2_display.c"]
 TAG = "BBR-WIDEGAME"
@@ -28,15 +29,16 @@ extern float bbr_wide_aspect(void);
 static void bbr_widegame_run(Avm2Context* ctx, Avm2Object* obj, const Avm2DisplayObjectExt* ext, Mat* world)
 {
 	const int f = (int) ext->current_frame;
-	if (f < 839 || f > 878 || bbr_wide_aspect() < 1.6f || world->a >= 0.0) return;
+	const int gate = f >= 335 && f <= 373;   // the run that ends at the gate, or by landing dead
+	if ((!gate && (f < 839 || f > 878)) || bbr_wide_aspect() < 1.6f || world->a >= 0.0) return;
 	const Avm2Class* c = obj->cls;
 	while (c != NULL && (c->name.name == NULL || !bbr_named(c, "MainChar"))) c = c->super_class;
 	if (c == NULL) return;
-	// the last pose starts 667 units along his own x, which points left: its right edge on the stage
-	const double right = world->tx + world->a * 667.0 * 20.0;
+	// the last pose starts this many units along his own x, which points left: its right edge on the stage
+	const double right = world->tx + world->a * (gate ? 654.0 : 667.0) * 20.0;
 	const double edge = -(ctx->app->height * 16.0 / 9.0 - ctx->app->width) / 2.0 * 20.0;
 	const double need = right - (edge - 10.0 * 20.0);
-	const double t = f >= 877 ? 1.0 : (f - 838) / 39.0;
+	const double t = gate ? (f - 334) / 39.0 : f >= 877 ? 1.0 : (f - 838) / 39.0;
 	if (need > 0.0) world->tx -= need * t;
 }
 

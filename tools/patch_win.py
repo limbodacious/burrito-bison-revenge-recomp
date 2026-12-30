@@ -24,6 +24,7 @@ def patch(rel, *steps):
     import patch_wide_game; t = patch_wide_game.apply(rel, t)   # BBR_WIDE: the bison's run-off
     import patch_layer; t = patch_layer.apply(rel, t)   # BBR_LAYER
     import patch_lowgfx; t = patch_lowgfx.apply(rel, t)   # low_graphics
+    import patch_bake, patch_paper; t = patch_paper.apply(rel, patch_bake.apply(rel, t))   # sharp_art (BBR_ART)
     o = OUT / pathlib.Path(rel).name
     if not o.exists() or o.read_text(encoding="utf-8") != t: o.write_text(t, encoding="utf-8", newline="\n")
 
@@ -470,6 +471,7 @@ import patch_wide; r2 = patch_wide.apply("render_webgpu.c", r2)   # BBR_WIDE: th
 import patch_small, patch_blur, patch_hidden, patch_cpu, patch_sprites   # the swarm of Dec 30
 for swarm in (patch_cpu, patch_hidden, patch_blur, patch_small, patch_sprites): r2 = swarm.apply(r2)
 import patch_time; r2 = patch_time.apply(r2)   # BBR_TIME: how long the chip takes
+import patch_paper; r2 = patch_paper.apply("render_webgpu.c", r2)   # sharp_art (BBR_ART)
 r2 = "#include <SDL3/SDL.h>\n" + r2   # before the runtime renames memcpy
 o = OUT / "render_webgpu.c"
 if not o.exists() or o.read_text(encoding="utf-8") != r2: o.write_text(r2, encoding="utf-8", newline="\n")

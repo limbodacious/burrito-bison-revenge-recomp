@@ -1066,7 +1066,10 @@ static double spr_fit(const WebGPURenderContext* ctx, const SprEl* e, const doub
 		}
 	}
 	const double off = fmax(fmax(fabs(a - 1.0), fabs(b)), fmax(fabs(c), fabs(d - 1.0))) * (w > h ? w : h);
-	if (off < 0.05 && phase[0] == e->phase[0] && phase[1] == e->phase[1]) return 0.0;
+	// Exact is drawn at e's own place, so both have to count from the same corner. That of a 4:3 stage, a wide one and a
+	// glow's layer differ: such a picture is only near, drawn by its own k, and painted again once it rests.
+	const int corner = fabs(kd[2] - k[2]) < 0.5 && fabs(kd[5] - k[5]) < 0.5;
+	if (off < 0.05 && corner && phase[0] == e->phase[0] && phase[1] == e->phase[1]) return 0.0;
 	const double q = 0.5 * (a * a + b * b + c * c + d * d);
 	const double root = sqrt(fmax(q * q - det * det, 0.0)), most = sqrt(q + root), least = sqrt(fmax(q - root, 0.0));
 	if (most > SPR_GROWN) return 2.0;

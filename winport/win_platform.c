@@ -1222,6 +1222,7 @@ extern unsigned tessCacheMisses;   // shapes worked out so far
 extern void win_crash_slow(const char* line), win_crash_frame(double took), win_crash_input(int click, int x, int y);   // win_crash.c
 static void slow_log(double elapsed, double present, int objects)
 {
+	static int steps; steps++;
 	static double cpu0, wait0, submit0, said; static unsigned shapes0; static int lines, off = -1; static char path[MAX_PATH + 32];
 	const double cpu = cpu_ms(), now = emscripten_get_now();
 	if (off < 0)
@@ -1251,12 +1252,12 @@ static void slow_log(double elapsed, double present, int objects)
 				fprintf(f, "%s\n", line);
 				win_crash_slow(line);
 			}
-			if (minute) fprintf(f, "%.1f s: glow layers painted %u, left out %u\n", now / 1000.0, win_keep_painted, win_keep_left);
+			if (minute) fprintf(f, "%.1f s: %.1f steps a second (45 = full speed); glow layers painted %u, left out %u\n", now / 1000.0, steps * 1000.0 / (now - said), win_keep_painted, win_keep_left);
 			fclose(f);
 			lines++;
 		}
-		if (minute) said = now;
 	}
+	if (minute) { said = now; steps = 0; }
 	cpu0 = cpu; wait0 = win_wait_ms; submit0 = win_submit_ms; shapes0 = tessCacheMisses;
 }
 

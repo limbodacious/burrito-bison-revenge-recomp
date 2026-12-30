@@ -5,8 +5,8 @@
 // After a step the display tree is read and compared with the step before. To draw, the in-between values are
 // written into the objects, the tree is drawn, and the real values are put back before anything else runs.
 //
-// It starts off, switches on when the measured step and drawing times leave room, and off again when steps
-// run late. BBR_SMOOTH=0 / 1 forces it. Test runs (BBR_PLAY, BBR_STEP, BBR_REMOTE) keep it off unless forced.
+// Off unless asked for. BBR_SMOOTH=auto (smooth_drawing = 1 in settings.ini) starts on, switches off when steps
+// run late or the PC is too busy, and tries again later. BBR_SMOOTH=0 / 1 forces it.
 // Hooks: tools/patch_smooth.py.
 #include <math.h>
 #include <setjmp.h>
@@ -209,11 +209,11 @@ static void start_up(void)
 	done = 1;
 	const char* e = getenv("BBR_SMOOTH");
 	const char* fps = getenv("BBR_FPS");
-	if (e != NULL && e[0] != 0) forced = e[0] != '0';
-	else forced = 0;   // off until it has been measured on a quiet PC
+	if (e != NULL && strcmp(e, "auto") == 0) forced = -1;
+	else forced = e != NULL && e[0] != 0 && e[0] != '0';
 	if (fps != NULL && atoi(fps) == 2) forced = 0;   // no waiting then, so nothing would be drawn
 	screen_rate();
-	on = forced == 1;
+	on = forced != 0;
 }
 
 static void drew(double took)

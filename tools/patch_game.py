@@ -102,7 +102,17 @@ patch("RecompiledABC/abc378_methods_0.c", [   # song 4
 """, """\tstk[sp++] = avm2_string(bbr_song == 3 ? avm2_string_from_literal(act->ctx, "music32") : &act->file->data->strings[385]);   // BBR-4SONG
 \t// 27: CallProperty mn[293] registerBGM, args=1
 """)], "BBR-4SONG")
+# always: the flight timer shows as BBR_TIMER says: 1 always, 0 never, unset as in Flash (after the game is beaten).
+# GameplayMain's "if finishedGame, timer to frame 1, else to frame 2 (empty)"; finishedGame itself is not touched.
+F = "\t// 425: GetPropertyStatic mn[115] finishedGame\n\t{ static Avm2InlineCache __ic; stk[sp - 1] = avm2_op_getproperty_static_ic(act, stk[sp - 1], 115, &__ic); }\n\t// 426: IfFalse -> 436\n"
+patch("RecompiledABC/abc5_methods.c", [
+    (F + "\tsp--; if (!avm2_to_boolean_fast(stk[sp])) goto op_436;\n",
+     F + """	extern char* getenv(const char*);
+	const char* bbr_timer = getenv("BBR_TIMER");   // BBR-TIMER
+	sp--; if (bbr_timer != NULL && (bbr_timer[0] == '0' || bbr_timer[0] == '1') ? bbr_timer[0] == '0' : !avm2_to_boolean_fast(stk[sp])) goto op_436;
+""")], "BBR-TIMER")
 import patch_wide_game; patch_wide_game.apply_game(patch)   # BBR_WIDE: the arena's stands
+import patch_bake; patch_bake.apply_game(patch)   # sharp_art (BBR_ART): sharper moving pictures
 if silent:
     H ="\tavm2_setup_locals(loc, 6, act, 28);\n"
     patch("RecompiledABC/abc12_methods.c", [(H, H + "\treturn avm2_null(); // BBR-SILENT\n")], "BBR-SILENT")

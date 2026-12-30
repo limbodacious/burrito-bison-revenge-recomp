@@ -62,6 +62,13 @@ void win_window_paint(void)
 	if (dc == NULL) return;
 	if (GetClientRect(parent, &c)) FillRect(dc, &c, (HBRUSH) black);
 	ReleaseDC(parent, dc);
+	// the picture has no background of its own: until its first frame it showed what was on the screen
+	// before, a white line where the narrower window's edge had been
+	static int first = 1;
+	if (!first || (dc = GetDC(child)) == NULL) return;
+	first = 0;
+	if (GetClientRect(child, &c)) FillRect(dc, &c, (HBRUSH) black);
+	ReleaseDC(child, dc);
 }
 
 // Moves the picture to where the window now has it. *w, *h: its size, left alone while minimized.
