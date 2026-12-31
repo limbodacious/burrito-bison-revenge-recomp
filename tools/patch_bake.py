@@ -155,6 +155,16 @@ __attribute__((constructor)) static void bbr_ground_ends(void)
 		for (int r = to[i][0]; r < to[i][0] + to[i][1]; r++)
 			if (path_data[r][0] >= 2.0f && path_data[r][1] == (float) to[i][2] && path_data[r][2] == (float) to[i][3]) path_data[r][2] = (float) to[i][4];
 }
+// The police card's cop (shape 1454) is drawn as two pieces that meet on one flat line, and the paper shows through it. The
+// lower piece (its first 474 rows) goes 0.75 unit up, under the upper one, which is painted later in the same colour.
+__attribute__((constructor)) static void bbr_cop_seam(void)
+{
+	extern float path_data[][3];
+	const char* off = getenv("BBR_ENDS");
+	if (off != NULL && *off == '0') return;
+	for (int r = 1489734; r < 1489734 + 474; r++)
+		if (path_data[r][0] >= 2.0f && path_data[r][2] == 3450.0f) path_data[r][2] = 3435.0f;
+}
 // The density for a picture of *w x *h, in eighths; sets the size to make (even, so that it can halve).
 double bbr_bake_pick(double* w, double* h)
 {

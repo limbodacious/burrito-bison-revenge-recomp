@@ -16,6 +16,7 @@ static int g_bbr_game_started;
 #define BAR_FILL 68   // ticks: 0 to 100, 1.5 s
 #define BAR_FULL 38   // ticks: full, as long as in the file (the bar's frames 101 to 138)
 static int g_bbr_load = -1;   // ticks the bar has been up; -1 = not showing
+int bbr_bar_up;               // 1 = the bar, or the wipe after it, is on the screen (tools/patch_sprites.py)
 static int g_bbr_wipe;        // the wipe after the bar: 1, then one more for each of its two sounds
 
 static Avm2Object* bbr_child(Avm2Context* ctx, Avm2Object* of, const char* name);
@@ -131,6 +132,7 @@ void bbr_intro_begin(Avm2Context* ctx)
 	else
 	{
 		g_bbr_load = 0;
+		bbr_bar_up = 1;
 		x->playing = 0;   // it stays on frame 1 while the bar is up
 		bbr_bar_step(ctx);   // all in its place before the first picture
 	}
@@ -218,7 +220,7 @@ void bbr_intro_step(Avm2Context* ctx)
 	// The 0 before the last two: how many times more, so each call plays once.
 	if (g_bbr_wipe == 1 && x->current_frame >= 2) { g_bbr_wipe = 2; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }
 	if (g_bbr_wipe == 2 && x->current_frame >= 12) { g_bbr_wipe = 3; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }
-	if (g_bbr_wipe == 3 && x->current_frame >= 21) { g_bbr_wipe = 0; run_goto(ctx, g_bbr_intro, 40, 0); }   // its frame 22: gotoAndPlay("JBIntro")
+	if (g_bbr_wipe == 3 && x->current_frame >= 21) { g_bbr_wipe = 0; bbr_bar_up = 0; run_goto(ctx, g_bbr_intro, 40, 0); }   // its frame 22: gotoAndPlay("JBIntro")
 	static int sounds;
 	if (sounds == 0 && x->current_frame >= 49) { sounds = 1; audio_start_sound(ctx->app, 4067, 0, 0, 0, 0); }
 	if (sounds == 1 && x->current_frame >= 70) { sounds = 2; audio_start_sound(ctx->app, 4044, 0, 0, 0, 0); }

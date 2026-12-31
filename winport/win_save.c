@@ -37,9 +37,10 @@ static int save_dir(wchar_t* out, wchar_t* exe_dir)
 	if (!w) return -1;
 	exe_dir[w] = 0;
 	const char* set = getenv("SWF_SO_STORE_DIR");
-	if (set == NULL || !strcmp(set, "save"))
+	const int unlocked = set != NULL && !strcmp(set, "save-unlocked");   // unlock_all in settings.ini
+	if (set == NULL || unlocked || !strcmp(set, "save"))
 	{
-		_snwprintf(out, PATH_W, L"%lssave", exe_dir);
+		_snwprintf(out, PATH_W, L"%ls%ls", exe_dir, unlocked ? L"save-unlocked" : L"save");
 		return 1;
 	}
 	wchar_t custom[PATH_W];

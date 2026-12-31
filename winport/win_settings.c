@@ -39,6 +39,7 @@ static const Choice choices[] = {
 	{ "sharp_art", "1", "BBR_ART", NULL }, { "sharp_art", "0", "BBR_ART", "0" },
 	{ "sharp_background", "1", "BBR_LIVE", NULL }, { "sharp_background", "0", "BBR_LIVE", "0" },
 	{ "flight_timer", "auto", "BBR_TIMER", NULL }, { "flight_timer", "1", "BBR_TIMER", "1" }, { "flight_timer", "0", "BBR_TIMER", "0" },
+	{ "unlock_all", "0", "BBR_UNLOCK", NULL }, { "unlock_all", "1", "BBR_UNLOCK", "1" },
 	{ "smooth_drawing", "0", "BBR_SMOOTH", NULL }, { "smooth_drawing", "1", "BBR_SMOOTH", "auto" },
 };
 
@@ -81,7 +82,8 @@ static const char defaults[] =
 	"low_graphics = 0       ; 1 = no edge smoothing, glows, blurs or shadows, and gentler on the graphics chip\r\n"
 	"freeze_fix = 0         ; 1 or gl = two tries at the freeze\r\n"
 	"low_memory = 0         ; 1 = use less memory\r\n"
-	"smooth_drawing = 0     ; 1 = extra pictures between the game's steps; it steps aside when the PC is busy\r\n";
+	"smooth_drawing = 0     ; 1 = extra pictures between the game's steps; it steps aside when the PC is busy\r\n"
+	"unlock_all = 0         ; 1 = play the save in save-unlocked, where everything is unlocked; your own save stays as it is\r\n";
 
 static char* word(char* s)   // trimmed, lower case
 {
@@ -166,6 +168,13 @@ __attribute__((constructor(102))) static void settings_load(void)
 	}
 	fclose(f);
 	wide_default();
+	const char* unlock = getenv("BBR_UNLOCK");   // the save made by tools/save_win.py unlock, if it is there; the own one stays as it is
+	if (unlock != NULL && unlock[0] == '1' && getenv("SWF_SO_STORE_DIR") == NULL)
+	{
+		wcscpy(slash + 1, L"save-unlocked");
+		const DWORD is = GetFileAttributesW(path);
+		if (is != INVALID_FILE_ATTRIBUTES && (is & FILE_ATTRIBUTE_DIRECTORY)) _putenv_s("SWF_SO_STORE_DIR", "save-unlocked");
+	}
 	if (getenv("BBR_GPU") == NULL)   // the graphics froze here before (win_recover.c)
 	{
 		wcscpy(slash + 1, L"opengl-after-freeze.txt");

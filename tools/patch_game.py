@@ -111,6 +111,30 @@ patch("RecompiledABC/abc5_methods.c", [
 	const char* bbr_timer = getenv("BBR_TIMER");   // BBR-TIMER
 	sp--; if (bbr_timer != NULL && (bbr_timer[0] == '0' || bbr_timer[0] == '1') ? bbr_timer[0] == '0' : !avm2_to_boolean_fast(stk[sp])) goto op_436;
 """)], "BBR-TIMER")
+# always: one time box. The Flash game leaves the blinking doors' box up in survival, where nothing fills it in, and beside the
+# flight timer once the game is beaten, where both show the same time.
+patch("RecompiledABC/abc5_methods.c", [
+    ("? bbr_timer[0] == '0' : !avm2_to_boolean_fast(stk[sp])) goto op_436;\n",
+     "? bbr_timer[0] == '0' : !avm2_to_boolean_fast(stk[sp])) { bbr_doors_off = 0; goto op_436; }\n\tbbr_doors_off = 1;   // BBR-ONEBOX\n"),
+    ("\t// 447: Not\n", "\tif (avm2_to_boolean_fast(stk[sp - 1])) bbr_doors_off = 1;\n\t// 447: Not\n"),
+    ("\t// 510: IfFalse -> 520\n\tsp--; if (!avm2_to_boolean_fast(stk[sp])) goto op_520;\n",
+     "\t// 510: IfFalse -> 520\n\tsp--; if (bbr_doors_off || !avm2_to_boolean_fast(stk[sp])) goto op_520;\n"),
+    ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nint bbr_doors_off;   // 1 = the blinking doors\' time box stays hidden\n')], "BBR-ONEBOX")
+patch("RecompiledABC/abc333_methods.c", [   # Door.hideTimedDoorTimer slides the box away: it would flash up first
+    ("\tavm2_setup_locals(loc, 1, act, 16);\n",
+     "\tavm2_setup_locals(loc, 1, act, 16);\n\textern int bbr_doors_off;   // BBR-ONEBOX\n\tif (bbr_doors_off) return avm2_undefined();\n")], "BBR-ONEBOX")
+# always: survival waits 10 frames before the wipe, as story mode does, so that the hand is seen hitting the bell.
+S = '\t// 23: PushString str[309] "transition"\n\tstk[sp++] = avm2_string(&act->file->data->strings[309]);\n'
+G = "\t// 24: CallProperty mn[51] getItem, args=1\n\t{ static Avm2InlineCache __ic; sp -= 2; stk[sp] = avm2_op_callproperty_ic(act, stk[sp], 51, &stk[sp + 1], 1, &__ic); sp++; }\n"
+M = "\t// 21: FindPropStrict mn[50] me\n\t{ static Avm2FindCache __fc; stk[sp++] = avm2_object_value(avm2_op_findpropstrict_ic(act, lscope, scope_n, 50, 1, 1, &__fc)); }\n\t// 22: GetPropertyStatic mn[50] me\n\t{ static Avm2InlineCache __ic; stk[sp - 1] = avm2_op_getproperty_static_ic(act, stk[sp - 1], 50, &__ic); }\n"
+patch("RecompiledABC/abc68_methods.c", [
+    (M + S + G + "\t// 25: CallProperty mn[55] show, args=0\n\t{ static Avm2InlineCache __ic; sp -= 1; stk[sp] = avm2_op_callproperty_ic(act, stk[sp], 55, &stk[sp + 1], 0, &__ic); sp++; }\n",
+     "\t// BBR-BELL: new DelayedTask(me.getItem(\"transition\").show, 10), as beginGameplay\n"
+     "\t{ static Avm2FindCache __fc; stk[sp++] = avm2_object_value(avm2_op_findpropstrict_ic(act, lscope, scope_n, 140, 1, 1, &__fc)); }\n"
+     + M + S + G +
+     "\t{ static Avm2InlineCache __ic; stk[sp - 1] = avm2_op_getproperty_static_ic(act, stk[sp - 1], 55, &__ic); }\n"
+     "\tstk[sp++] = avm2_integer(10);\n"
+     "\tsp -= 3; stk[sp] = avm2_op_constructprop(act, stk[sp], 140, &stk[sp + 1], 2); sp++;\n")], "BBR-BELL")
 import patch_wide_game; patch_wide_game.apply_game(patch)   # BBR_WIDE: the arena's stands
 # always: a gate's pieces come out of the gate itself. MiniDoor.open3 puts them where Bison is, which at speed is well past it
 # (the way out is touched from 2447 units on, the drawing ends at 2588; its right crack is at 2537).

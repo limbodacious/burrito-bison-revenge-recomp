@@ -108,7 +108,7 @@ FILES = {
 }
 
 def apply(name, text):
-    if FLAG in text: return text
+    if FLAG[FLAG.index("// BBR-SHOP"):] in text: return text   # BBR-ONCE may stand between it and its includes
     if OLD_FLAG in text: text = undo_old(name, text)
     assert "BBR-SHOP" not in text, f"{name}: a shop patch this version does not know"
     head = '#include "abc_gen.h"\n'

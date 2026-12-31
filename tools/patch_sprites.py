@@ -517,6 +517,7 @@ static void spr_open(const WebGPURenderContext* ctx)
 
 	const char* dir = getenv("SWF_SO_STORE_DIR");
 	char path[1024];
+	if (dir != NULL && strcmp(dir, "save-unlocked") == 0) dir = "save";   // the painted art is the same
 	if (dir != NULL && dir[0] != 0) snprintf(path, sizeof(path), "%s/sprites.bin", dir);
 	else { dir = SDL_GetBasePath(); snprintf(path, sizeof(path), "%ssprites.bin", dir != NULL ? dir : ""); }
 	spr_seed(path);
@@ -1012,6 +1013,7 @@ static int spr_paint(WebGPURenderContext* ctx, SprShape* sh, const SprEl* el, in
 }
 
 // --- Drawing
+extern int bbr_bar_up;   // winport/intro.inc: the loading bar is up. All of it is drawn one way, so that nothing changes look
 static int spr_old(int why) { g_spr.old[why]++; return 0; }
 
 // The box of a timeline shape in px of the target.
@@ -1488,7 +1490,7 @@ static void spr_sync(WebGPURenderContext* ctx)
 		{
 			const uint64_t first[2] = { el[a].offset, el[a].n };
 			const uint64_t h = spr_mix(spr_mix(9, first, sizeof(first)), ids + a + 1, (size_t) (b - a - 1) * 8);
-			SprShape* sh = spr_shape(h, (uint64_t) (b - a) | 1ull << 40);
+			SprShape* sh = spr_shape(h, (uint64_t) (b - a) | 3ull << 40);   // 1ull before the cop changed
 			if (sh != NULL)
 			{
 				const int had = sh->known;
@@ -1702,7 +1704,9 @@ static int spr_draw(WebGPURenderContext* ctx, size_t offset, size_t num_verts, u
 			e.times = cx[15];
 			memcpy(e.frame, hqs_frame, sizeof(e.frame));
 			memcpy(e.phase, hqs_phase, sizeof(e.phase));
-			e.sh = spr_shape(offset, num_verts);
+			// The cop of the police card changed (bbr_cop_seam): not the painting of it that is in the file.
+			const int cop = offset >= 6478005 && offset < 6478005 + 7539;
+			e.sh = bbr_bar_up ? NULL : spr_shape(offset, (uint64_t) num_verts | (cop ? 1ull << 41 : 0));
 			if (e.sh == NULL) why = SPR_FULL;
 			else if (g_spr.log && e.sh->bad) { static int q; if (q++ < 30) fprintf(stderr, "[kind] bad: at %zu, %zu corners\n", offset, num_verts); why = SPR_KIND; }
 			else if (e.sh->bad || !spr_box(ctx, &e)) why = SPR_KIND;
@@ -1718,7 +1722,7 @@ static int spr_draw(WebGPURenderContext* ctx, size_t offset, size_t num_verts, u
 static int spr_kept(WebGPURenderContext* ctx, const uint64_t h[2], const double kd[7], u32 transform_id, u32 cxform_id, int text)
 {
 	const u32 m = g_hqs.m;
-	if (g_spr.busy || !spr_begin(ctx)) return 0;
+	if (g_spr.busy || !spr_begin(ctx) || bbr_bar_up) return 0;
 	const int why = spr_state(ctx);
 	if (why >= 0) return spr_old(why);
 	int masked = 0;   // then the frame is still in kd, as in h, and the item's place is that on the stage
