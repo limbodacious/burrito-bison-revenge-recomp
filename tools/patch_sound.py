@@ -258,6 +258,39 @@ static void bbr_channel_ended(Avm2Object* obj)
 
 """
 
+# music_volume and sound_volume (settings.ini), in percent. In the mixer, so the game's own fades and its mute stay as they are.
+# music: music1, music2, music3, music4, "Bison 8-bit" and music32 of the sounds movie.
+VOLUME = """// tools/patch_sound.py: music_volume and sound_volume
+static float bbr_volume(const SoundAsset* asset)
+{
+	static float part[2] = { -1.0f, -1.0f };
+	if (part[1] < 0.0f)
+	{
+		static const char* const names[2] = { "BBR_MUSIC_VOL", "BBR_SOUND_VOL" };
+		for (int i = 0; i < 2; i++)
+		{
+			const char* e = getenv(names[i]);
+			const int percent = e != NULL && *e != 0 ? atoi(e) : 100;
+			part[i] = (float) (percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0f;
+		}
+	}
+	if (asset == NULL) return part[1];
+	const int id = asset->sound_id;
+	return part[id == 2040 || id == 2045 || id == 2043 || id == 2042 || id == 2044 || id == 2015 ? 0 : 1];
+}
+
+"""
+
+def apply_volume(t):
+    head = "void audio_start_sound(SWFAppContext* app_context, u16 sound_id,\n"
+    t = once(t, head, VOLUME + head)
+    gain = "\t\tfor (size_t f = 0; f < frames; f++)\n\t\t{\n\t\t\tsize_t int_pos = (size_t)ch->pcm_position;\n"
+    t = once(t, gain, "\t\tconst float bbr_vol = bbr_volume(ch->asset) * ctx->master_volume;\n" + gain)
+    for a in "l", "r":
+        mix = f"(in_l * ch->gain_l2{a} + in_r * ch->gain_r2{a}) * ctx->master_volume;"
+        t = once(t, mix, mix.replace("ctx->master_volume", "bbr_vol"))
+    return t
+
 def apply_media(t):
     def swap(old, new):
         return once(t, old, new, "avm2_media.c")

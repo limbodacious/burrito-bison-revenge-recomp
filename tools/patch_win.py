@@ -86,7 +86,7 @@ for name in ("audio_define_sound", "audio_start_sound", "audio_stop_all_sounds",
     assert n == 1, f"audio.c: {n} of {name}"
 a = ("int bbr_audio_lock(void);\nvoid bbr_audio_unlock(int*);\n"
      "#define BBR_AUDIO_LOCK __attribute__((cleanup(bbr_audio_unlock))) int bbr_held = bbr_audio_lock()\n") + a
-a = patch_sound.apply(a)
+a = patch_sound.apply_volume(patch_sound.apply(a))
 a = patch_lowmem.apply("audio.c", a)
 o = OUT / "audio.c"
 if not o.exists() or o.read_text(encoding="utf-8") != a: o.write_text(a, encoding="utf-8", newline="\n")

@@ -1,13 +1,19 @@
-"""Sharper moving pictures (BBR_BAKE, default 2; 1 = as before). The game turns the splats, bears, coins and
-bills into bitmaps at stage size (Bitmapifier), and fullscreen then blows those up with hard pixels.
+"""Sharper moving pictures (sharp_art; BBR_BAKE=<dots per unit> sets the density by hand, 1 = as before). The game
+turns the enemies, coins and bills into bitmaps at stage size (Bitmapifier), and fullscreen then blows those up.
 - apply_game(patch), generated C:
-  * Bitmapifier.bitmapize (abc80) draws each picture at up to twice the size;
+  * Bitmapifier.bitmapize (abc80) draws each picture with as many dots as the largest screen shows;
   * Avatar.ffUpdateClip (abc84) shows it that much smaller, smoothed. The game's own x and y come first,
     from the full scale, so place and size on the stage stay the same.
   * ScrollingPane (abc196) makes no picture of the walls, stands and ground: they are drawn from their shapes,
     sharp at any size (bbr_bake_live). The pieces lie 3 units over each other (bbr_bake_piece, bbr_bake_lap;
     ScrollingLayer, abc95) and the ground's two ends are at the same heights (bbr_ground_ends), so that no seam shows.
-- apply(rel, text), avm2_bitmap.c: how dense a picture may be, and the memory budget (300 MB on top).
+  * The best-distance pole (1249, up to 2716 high) and the roadside things (1245) are live clips that lie on top of
+    their own picture. That picture is only a 2 x 2 corner (bbr_bake_hidden): 14 MB less at stage size, and no fringe.
+- apply(rel, text), avm2_bitmap.c: how dense the pictures are. One density for all of them, chosen at the first one:
+  the largest screen's height / 480, never under 2.25 (1920x1080). Each class is made once, so all of them together
+  are known: BAKE_ALL. If they would not fit in a 16th of the PC's memory (256 MB to 1 GB), ALL get a little fewer
+  dots and stderr says so; no picture falls back to stage size because others came first. 2.25 always fits.
+  tools/art_check.py measures BAKE_ALL again from game.swf and reads BBR_BAKE_LOG=1.
 The density stays with its picture, as eighths in the BitmapData's "transparency" (every reader only asks
 whether it is 0; 1 = an ordinary picture)."""
 
@@ -45,6 +51,12 @@ def apply_game(patch):
          "\t\tavm2_op_initproperty(act, loc[0], 35, avm2_number(sx / bake));\n"
          "\t\tavm2_op_initproperty(act, loc[0], 36, avm2_number(sy / bake));\n\t  } }\n"),
     ], TAG)
+    patch("RecompiledABC/abc80_methods.c", [
+        ("\tconst double bake = bbr_bake_pick(&bake_w, &bake_h);\n",
+         "\textern void bbr_bake_hidden(Avm2Context*, Avm2Value, double*, double*);   // BBR-HIDDEN\n"
+         "\tbbr_bake_hidden(act->ctx, loc[1], &bake_w, &bake_h);\n"
+         "\tconst double bake = bbr_bake_pick(&bake_w, &bake_h);\n"),
+    ], "BBR-HIDDEN")
     STOP = "\t// 14: FindPropStrict mn[13] stop\n"   # ScrollingPane.initAvatar
     GONE = "\tsp -= 2; avm2_op_initproperty(act, stk[sp], 10, stk[sp + 1]);\n\t// 13: FindPropStrict mn[2] parent\n"
     patch("RecompiledABC/abc196_methods.c", [
@@ -90,21 +102,57 @@ def apply_game(patch):
     ], "BBR-GROUND")
 
 RUN = r'''// --- BBR-BAKE (tools/patch_bake.py) ---------------------------------------
-#define BAKE_SIDE 1024.0                      // up to here a picture may be twice the size
-#define BAKE_WIDE 1.625                       // walls, stands, ground (up to 2487 wide); his full screen needs 1.6
-#define BAKE_WIDE_W 4095.0
-#define BAKE_WIDE_H 2019.0                    // the tallest picture at normal size, so the pool gets no taller
-#define BAKE_BUDGET (300.0 * 1024 * 1024)     // bytes on top of the pictures at normal size
+// By hand: SDL's header does not go with swf.h, which makes macros of memcpy and memmove.
+typedef struct { int x, y, w, h; } BakeRect;
+extern uint32_t* SDL_GetDisplays(int*);
+extern _Bool SDL_GetDisplayBounds(uint32_t, BakeRect*);
+extern int SDL_GetSystemRAM(void);
+extern void SDL_free(void*);
+#define BAKE_LEAST 2.25    // 1920x1080, also when only a smaller screen is there now
+#define BAKE_ALL 44.0      // MB of all pictures at stage size (tools/art_check.py measures it)
+#define BAKE_SIDE 8000.0   // graphics chips take 8192
+// The most dots per stage unit that any screen here can show.
+static double bake_need(void)
+{
+	extern int bbr_wide_on(void);
+	double need = BAKE_LEAST;
+	int n = 0;
+	uint32_t* all = SDL_GetDisplays(&n);
+	for (int i = 0; all != NULL && i < n; i++)
+	{
+		BakeRect b;
+		if (!SDL_GetDisplayBounds(all[i], &b)) continue;
+		const double high = b.h / 480.0, wide = b.w / 720.0;
+		const double k = bbr_wide_on() || high < wide ? high : wide;
+		if (k > need) need = k;
+	}
+	SDL_free(all);
+	return ceil(need * 8.0) / 8.0;
+}
 static double bake_want(void)
 {
 	static double want = 0;
 	if (want == 0)
 	{
-		const char* e = getenv("BBR_BAKE");
-		want = e != NULL && *e ? atof(e) : 2.0;
-		const char* art = getenv("BBR_ART");
-		if (!(want >= 1.0) || (art != NULL && *art == '0')) want = 1.0;
-		if (want > 4.0) want = 4.0;
+		const char* e = getenv("BBR_BAKE"), * art = getenv("BBR_ART"), * low = getenv("BBR_LOWMEM");
+		const int off = art != NULL && *art == '0';
+		if (off) want = 1.0;
+		else if (e != NULL && *e)
+		{
+			want = floor(atof(e) * 8.0) / 8.0;
+			if (!(want >= 1.0)) want = 1.0;
+			if (want > 8.0) want = 8.0;
+		}
+		else
+		{
+			const double need = bake_need();
+			double room = SDL_GetSystemRAM() / 16.0;   // MB
+			if (room > 1024.0) room = 1024.0;
+			if (room < 256.0 || (low != NULL && *low == '1')) room = 256.0;
+			want = need;
+			while (want > BAKE_LEAST && BAKE_ALL * (want * want - 1.0) > room) want -= 0.125;
+			if (want < need || getenv("BBR_BAKE_LOG")) fprintf(stderr, "[bake] screen needs %.3f, pictures get %.3f, room %.0f MB\n", need, want, room);
+		}
 	}
 	return want;
 }
@@ -154,6 +202,21 @@ __attribute__((constructor)) static void bbr_ground_ends(void)
 	for (size_t i = 0; i < sizeof(to) / sizeof(to[0]); i++)
 		for (int r = to[i][0]; r < to[i][0] + to[i][1]; r++)
 			if (path_data[r][0] >= 2.0f && path_data[r][1] == (float) to[i][2] && path_data[r][2] == (float) to[i][3]) path_data[r][2] = (float) to[i][4];
+	// Two grounds are two copies side by side in one shape, which only touch: a light line stood in the middle of the
+	// arena's ground. The first copy goes 2 units under the second, and the second starts at the first one's heights.
+	static const int32_t twice[][3] = { {966205,6162,13460}, {977312,508,8600} };   // first row, rows, where they meet
+	static const int32_t meet[][3] = { {0,3719,3722}, {0,3731,3759}, {0,4247,4200}, {1,3982,3991} };
+	for (int i = 0; i < 2; i++)
+		for (int r = twice[i][0], layer = 0; r < twice[i][0] + twice[i][1]; r++)
+		{
+			float* p = path_data[r];
+			if (p[0] == 6.0f) layer++;
+			if (p[0] < 2.0f || p[0] == 6.0f) continue;
+			if (layer == 2 && p[2] == 5627.0f) p[2] -= 40.0f;   // the plain strip below the arena's two copies
+			if (p[1] < (float) (twice[i][2] - 2) || p[1] > (float) (twice[i][2] + 1)) continue;
+			if (layer == 0) p[1] += 40.0f;
+			else for (int k = 0; k < 4; k++) if (meet[k][0] == i && p[2] == (float) meet[k][1]) p[2] = (float) meet[k][2];
+		}
 }
 // The police card's cop (shape 1454) is drawn as two pieces that meet on one flat line, and the paper shows through it. The
 // lower piece (its first 474 rows) goes 0.75 unit up, under the upper one, which is painted later in the same colour.
@@ -165,43 +228,32 @@ __attribute__((constructor)) static void bbr_cop_seam(void)
 	for (int r = 1489734; r < 1489734 + 474; r++)
 		if (path_data[r][0] >= 2.0f && path_data[r][2] == 3450.0f) path_data[r][2] = 3435.0f;
 }
+// The best-distance pole and the roadside things stay visible above their own picture: a corner of it is enough.
+void bbr_bake_hidden(Avm2Context* ctx, Avm2Value clip, double* w, double* h)
+{
+	const Avm2DisplayObjectExt* ext = bbr_bake_live() && clip.kind == AVM2_VALUE_OBJECT ? avm2_display_ext_of(ctx, clip.u.obj) : NULL;
+	if (ext == NULL || (ext->char_id != 1249 && ext->char_id != 1245)) return;
+	if (getenv("BBR_BAKE_LOG")) fprintf(stderr, "[bake] %.0f x %.0f drawn live\n", *w, *h);
+	*w = *h = 2.0;
+}
 // The density for a picture of *w x *h, in eighths; sets the size to make (even, so that it can halve).
 double bbr_bake_pick(double* w, double* h)
 {
-	static double extra = 0, told = 0;
-	static int full = 0;
+	static double all = 0;
+	static int over = 0;
 	const double w0 = floor(*w), h0 = floor(*h), side = w0 > h0 ? w0 : h0;
-	double d = bake_want();
+	const double want = bake_want();
+	double d = want;
 	if (d <= 1.0 || !(w0 >= 1.0) || !(h0 >= 1.0)) return 1.0;
-	if (side * d > BAKE_SIDE)
-	{
-		d = BAKE_SIDE / side;
-		if (d < BAKE_WIDE) d = BAKE_WIDE;
-		if (w0 * d > BAKE_WIDE_W) d = BAKE_WIDE_W / w0;
-		if (h0 * d > BAKE_WIDE_H) d = BAKE_WIDE_H / h0;
-	}
-	d = floor(d * 8.0) / 8.0;
-	if (d < 1.25)
-	{
-		if (getenv("BBR_BAKE_LOG")) fprintf(stderr, "[bake] %.0f x %.0f left alone\n", w0, h0);
-		return 1.0;
-	}
-	const double w1 = ceil(w0 * d / 2.0) * 2.0, h1 = ceil(h0 * d / 2.0) * 2.0;
-	const double more = (w1 * h1 - w0 * h0) * 4.0;
-	if (extra + more > BAKE_BUDGET)
-	{
-		if (!full) fprintf(stderr, "[bake] %.0f MB extra: full, some pictures stay at normal size\n", extra / 1048576.0);
-		full = 1;
-		return 1.0;
-	}
-	extra += more;
-	if (extra - told >= 25.0 * 1048576.0)
-	{
-		told = extra;
-		fprintf(stderr, "[bake] %.0f MB extra\n", extra / 1048576.0);
-	}
-	*w = w1; *h = h1;
-	if (getenv("BBR_BAKE_LOG")) fprintf(stderr, "[bake] %.0f x %.0f at %.3f\n", w0, h0, d);
+	if (!bbr_bake_live() && side > 1024.0 && d > 1.625) d = 1.625;   // BBR_LIVE=0, a test: walls as pictures
+	if (side * d > BAKE_SIDE) d = floor(BAKE_SIDE / side * 8.0) / 8.0;
+	if (d < 1.0) d = 1.0;
+	if (d < want) fprintf(stderr, "[bake] %.0f x %.0f is too large: %.3f, not %.3f\n", w0, h0, d, want);
+	if (d <= 1.0) return 1.0;
+	*w = ceil(w0 * d / 2.0) * 2.0; *h = ceil(h0 * d / 2.0) * 2.0;
+	all += w0 * h0 * 4.0 / 1048576.0;
+	if (all > BAKE_ALL && !over++) fprintf(stderr, "[bake] more pictures than BAKE_ALL, %.0f MB at stage size\n", BAKE_ALL);
+	if (getenv("BBR_BAKE_LOG")) fprintf(stderr, "[bake] %.0f x %.0f at %.3f, %.1f MB at stage size so far\n", w0, h0, d, all);
 	return d;
 }
 void bbr_bake_mark(Avm2Context* ctx, Avm2Value picture, double d)

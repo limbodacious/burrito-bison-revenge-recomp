@@ -56,6 +56,39 @@ static void bbr_walk(Avm2Context* ctx, Avm2Object* o, int depth, int* left)
 	for (uint32_t i = 0; i < x->render_len; i++) bbr_walk(ctx, x->render_list[i], depth + 1, left);
 }
 
+// A static of the game's GameplayMain, as a number; 0 if there is none (yet). For winport/win_records.c.
+static Avm2Value bbr_gameplay(Avm2Context* ctx)
+{
+	Avm2PropKey k = {0};
+	k.name = "GameplayMain"; k.name_len = 12; k.ns_kind = 0x16; k.ns_uri = "";
+	Avm2Object* globals = avm2_domain_find(ctx, avm2_domain_root_scope(ctx), &k);
+	return globals == NULL ? avm2_undefined() : bbr_prop(ctx, avm2_object_value(globals), "GameplayMain");
+}
+
+double bbr_game_number(const char* name)
+{
+	Avm2Context* ctx = g_bbr_ctx;
+	if (ctx == NULL || ctx->stage == NULL) return 0;
+	const Avm2Value v = bbr_prop(ctx, bbr_gameplay(ctx), name);
+	if (v.kind == AVM2_VALUE_UNDEFINED || v.kind == AVM2_VALUE_OBJECT) return 0;
+	const double n = avm2_coerce_to_number(ctx, v);
+	return n == n ? n : 0;
+}
+
+// The game's own pause and its menu, as with P. Nothing when it is paused already or no level is there.
+void bbr_game_pause(void)
+{
+	Avm2Context* ctx = g_bbr_ctx;
+	if (ctx == NULL || ctx->stage == NULL || bbr_game_number("paused") != 0) return;
+	const Avm2Value level = bbr_prop(ctx, bbr_gameplay(ctx), "currentLevel");
+	if (level.kind != AVM2_VALUE_OBJECT || level.u.obj == NULL) return;   // quit to the menu
+	Avm2TryFrame top;
+	avm2_try_push_catch_all(ctx, &top);
+	if (setjmp(top.jb) == 0) avm2_call_public_property(ctx, bbr_gameplay(ctx), "pauseGameplay", 13, NULL, 0);
+	avm2_try_pop_frame(&top);
+	fprintf(stderr, "[pause] the window was left\n");
+}
+
 void bbr_state_print(int frame)
 {
 	Avm2Context* ctx = g_bbr_ctx;

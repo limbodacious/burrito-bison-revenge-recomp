@@ -43,6 +43,9 @@ static const Choice choices[] = {
 	{ "sharp_background", "1", "BBR_LIVE", NULL }, { "sharp_background", "0", "BBR_LIVE", "0" },
 	{ "flight_timer", "auto", "BBR_TIMER", NULL }, { "flight_timer", "1", "BBR_TIMER", "1" }, { "flight_timer", "0", "BBR_TIMER", "0" },
 	{ "unlock_all", "0", "BBR_UNLOCK", NULL }, { "unlock_all", "1", "BBR_UNLOCK", "1" },
+	{ "pause_when_away", "1", "BBR_PAUSE_AWAY", NULL }, { "pause_when_away", "0", "BBR_PAUSE_AWAY", "0" },
+	{ "rumble", "1", "BBR_RUMBLE", NULL }, { "rumble", "0", "BBR_RUMBLE", "0" },
+	{ "keep_speed", "1", "BBR_SKIP", NULL }, { "keep_speed", "0", "BBR_SKIP", "0" },
 	{ "smooth_drawing", "0", "BBR_SMOOTH", NULL }, { "smooth_drawing", "1", "BBR_SMOOTH", "auto" },
 };
 
@@ -82,6 +85,10 @@ static const char defaults[] =
 	"; Turn off all sound. 1 = silent, 0 = sound on.\r\n"
 	"mute = 0\r\n"
 	"\r\n"
+	"; How loud the music and the sounds are, in percent. 100 = normal, 50 = half as loud, 0 = silent.\r\n"
+	"music_volume = 100\r\n"
+	"sound_volume = 100\r\n"
+	"\r\n"
 	"; The cheering crowd is very loud in the original. 1 = half as loud, 0 = original loudness.\r\n"
 	"quiet_crowd = 1\r\n"
 	"\r\n"
@@ -99,6 +106,12 @@ static const char defaults[] =
 	"\r\n"
 	"; How fast the game runs, in percent. 100 = normal, 50 = half speed (the slowest).\r\n"
 	"game_speed = 100\r\n"
+	"\r\n"
+	"; Pause by itself when you switch to another window. 1 = on, 0 = off.\r\n"
+	"pause_when_away = 1\r\n"
+	"\r\n"
+	"; Shake the controller on big hits. 1 = on, 0 = off.\r\n"
+	"rumble = 1\r\n"
 	"\r\n"
 	"; The clock that shows how long your flight has lasted.\r\n"
 	"; auto = shows up after you beat the game, 1 = always, 0 = never.\r\n"
@@ -158,6 +171,9 @@ static const char defaults[] =
 	"\r\n"
 	"; ---------------- IF THE GAME IS SLOW OR FREEZES ----------------\r\n"
 	"; Change one at a time, from the top.\r\n"
+	"\r\n"
+	"; When your PC can't keep up: 1 = skip a picture and keep the speed, 0 = slow the game down.\r\n"
+	"keep_speed = 1\r\n"
 	"\r\n"
 	"; Simple graphics: rough edges, no glow or shadows, much less work for the PC. 1 = on, 0 = off.\r\n"
 	"low_graphics = 0\r\n"
@@ -264,6 +280,16 @@ __attribute__((constructor(102))) static void settings_load(void)
 				memcpy(number, value, n);
 				_putenv_s(env, number);
 			}
+			continue;
+		}
+		const int music = strcmp(key, "music_volume") == 0;
+		if (music || strcmp(key, "sound_volume") == 0)   // a percent, for the mixer (tools/patch_sound.py)
+		{
+			const char* env = music ? "BBR_MUSIC_VOL" : "BBR_SOUND_VOL";
+			const int percent = atoi(value);
+			char number[12];
+			snprintf(number, sizeof(number), "%d", percent);
+			if (*value >= '0' && *value <= '9' && percent <= 100 && getenv(env) == NULL) _putenv_s(env, number);
 			continue;
 		}
 		if (strcmp(key, "game_speed") == 0)   // a percent

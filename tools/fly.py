@@ -31,6 +31,6 @@ while g.alive() and time.time() - moved < 60:
     time.sleep(.12); p = top/f"{int(marks[done]):05}.png"; g.shot(p); r = bars.rows(p)
     if len(r) >= bars.ROWS: bad.append((marks[done], len(r)))
     done += 1; moved = time.time(); g.send("g")
-else: print("ERROR fly: closed or froze after picture", done)
+else: print("ERROR fly: closed or froze after picture", done, "exit code", g.p.poll())
 g.close(); gamewin.guard.ran(gamewin.exe, time.time() - g.t0, "fly")
 print([l for l in g.text().splitlines() if l.startswith("picture:")][-1:]); print("ERROR" if bad else "PASS", f"bars: {len(bad)} of {done} pictures have missing rows", bad[:30]); sys.exit(1 if bad or not done else 0)

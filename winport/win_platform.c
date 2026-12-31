@@ -1042,6 +1042,7 @@ static int remote_on(void) { static int on = -1; if (on < 0) on = getenv("BBR_RE
 static void remote_do(SWFAppContext* app, char c, float x, float y)
 {
 	if (!(x >= -65536 && x <= 65536 && y >= -65536 && y <= 65536)) return;
+	if (c == 'k' && (int) x == 1000) { extern void win_left(void); win_left(); return; }
 	// F9 and F11 work the window, not the game
 	if ((c == 'k' || c == 'r') && ((int) x == 120 || (int) x == 122))
 	{
@@ -1148,6 +1149,22 @@ static void step_poll(SWFAppContext* app, int every)
 	}
 }
 
+// pause_when_away: a flight pauses when another window is in front for a tenth of a second (F9 and F11 can lose the
+// front for a moment). Test runs only with BBR_PAUSE_AWAY=1; there "k 1000" stands for leaving the window.
+static Uint64 away_since;
+void win_left(void) { away_since = SDL_GetTicks(); }
+static void away_poll(void)
+{
+	extern int bbr_in_flight(void);
+	extern void bbr_game_pause(void), win_pad_still(void);
+	if (away_since == 0 || SDL_GetTicks() - away_since < 100) return;
+	away_since = 0;
+	win_pad_still();
+	const char* e = getenv("BBR_PAUSE_AWAY");
+	if ((e != NULL ? e[0] == '0' : remote_on() || getenv("BBR_STEP") != NULL) || !bbr_in_flight()) return;
+	bbr_game_pause();
+}
+
 int win_poll(SWFAppContext* app)
 {
 	game_app = app;
@@ -1161,6 +1178,7 @@ int win_poll(SWFAppContext* app)
 	float x, y;
 	static unsigned beside;   // buttons pressed in the black: the game hears nothing of them
 	win_pad_frame(game_window);
+	away_poll();
 	while (SDL_PollEvent(&e))
 	{
 		win_pad_event(&e);
@@ -1198,7 +1216,9 @@ int win_poll(SWFAppContext* app)
 			case SDL_EVENT_MOUSE_WHEEL:
 				if (e.wheel.integer_y) avm2_input_inject_wheel(app, e.wheel.integer_y * 3);
 				break;
+			case SDL_EVENT_WINDOW_FOCUS_GAINED: away_since = 0; break;
 			case SDL_EVENT_WINDOW_FOCUS_LOST:    // let go of what is held, or it sticks
+				away_since = SDL_GetTicks();
 				for (int b = 0; b < 3; b++) if (held & (1u << b)) avm2_input_inject_mouse(2, last_x, last_y, b, 0);
 				held = 0; app->mouse.button_down = 0;
 				for (int k = 0; k < 256; k++) if (app->keys.down[k]) { app->keys.down[k] = 0; avm2_input_inject_key(0, k, 0, 0); }

@@ -363,8 +363,6 @@ void render_webgpu_draw_shape(WebGPURenderContext* ctx, size_t offset,
  # Scaled pictures too, not only turned ones: with one sample a pixel nothing else softens their edges.
  # At 1:1 one sample is right as it is: Flash snaps a Bitmap there to whole pixels (pixelSnapping "auto").
  ("			else if (high && !straight && ctx->mask_capture_depth == 0\n", "			else if (high && (!straight || PHYS_SAMPLES == 1) && ctx->mask_capture_depth == 0\n"),
- # The smoothing step only scans near a shape's own origin. A small shape stretched
- # and moved far from there (the shop's backdrop: 9787 px) came out empty. Far ones are scanned on the stage.
  # The usual blur pass reads two texels at a time: halfway between them the sampler gives their mean, and round()
  # takes it back to whole levels, so the sum is the same and there are half as many reads.
  (r"""	"  for (var t = -m; t <= m; t = t + 1) { sum += textureLoad(in_tex, clamp(p + d * t, vec2i(0), last), 0); }\n"
@@ -373,7 +371,76 @@ void render_webgpu_draw_shape(WebGPURenderContext* ctx, size_t offset,
 	"  let step = vec2f(d) / vec2f(dims);\n"
 	"  for (var t = -m; t < m; t = t + 2) { sum += round(textureSampleLevel(in_tex, in_samp, between + step * f32(t), 0.0) * 510.0) / 255.0; }\n"
 """),
- ("	if (hqs_on() == 2 && fabs(kd[2]) < 1.0e6 && fabs(kd[5]) < 1.0e6)\n", "	if (hqs_on() == 2 && fabs(kd[2]) < 2500.0 && fabs(kd[5]) < 2500.0)\n"),
+ # The smoothing step only scans 4096 px around a shape's own origin. In fullscreen the giant doors' boxes are wider:
+ # their right gate was cut off. A shape whose origin is that far away is scanned around a nearer point, a multiple
+ # of 4096 px from its origin, which is part of the key it is kept under.
+ ("// The device affine of a slot: kd as drawn (px), k on the 4 x 4 grid.\n", "static int bbr_whole = 0;   // 1: the next shape is placed on a whole pixel\nstatic int bbr_hqs_far[2];   // px between the shape's origin and the point it is scanned around\nstatic int bbr_far_on(void) { static int on = -1; if (on < 0) { const char* e = getenv(\"BBR_FAR\"); on = !(e != NULL && *e == '0'); } return on; }   // BBR_FAR=0, a test: far shapes as before\n// The device affine of a slot: kd as drawn (px), k on the 4 x 4 grid.\n"),
+ ("	if (hqs_on() == 2 && fabs(kd[2]) < 1.0e6 && fabs(kd[5]) < 1.0e6)\n", "	if (hqs_on() == 2 && fabs(kd[2]) < (bbr_far_on() ? 1.0e6 : 2500.0) && fabs(kd[5]) < (bbr_far_on() ? 1.0e6 : 2500.0))\n"),
+ ("	hqs_phase[0] = hqs_phase[1] = 0;\n	lqs_stage_o", "	hqs_phase[0] = hqs_phase[1] = 0;\n	bbr_hqs_far[0] = bbr_hqs_far[1] = 0;\n	lqs_stage_o"),
+ ("			hqs_frame[c] = q >> 2;\n			hqs_phase[c] = q & 3;\n			kd[2 + 3 * c] -= hqs_frame[c];\n", """			if (bbr_whole)
+			{
+				const int near = (q + 2) & ~3;
+				kd[2 + 3 * c] = (near + lqs_stage_o[c]) / 4.0;
+				hqs_frame[c] = near >> 2;
+				hqs_phase[c] = 0;
+			}
+			else
+			{
+				hqs_frame[c] = q >> 2;
+				hqs_phase[c] = q & 3;
+			}
+			if (bbr_far_on() && (hqs_frame[c] > 4096 || hqs_frame[c] + 4096 < (int) (c ? ctx->height : ctx->width)))
+			{
+				bbr_hqs_far[c] = hqs_frame[c] & ~4095;
+				hqs_frame[c] &= 4095;
+			}
+			kd[2 + 3 * c] -= hqs_frame[c];
+"""),
+ # Walls, stands and ground were scanned again for each of the 16 places a shape can have inside a pixel. One of them
+ # (209223 corners) takes 0.19 s and 16 MB each time, more than is kept: 2 to 20 pictures a second in flight. Shapes with
+ # a picture in them and very large ones move by whole pixels.
+ ("// render_webgpu_draw_shape's pass for a TIMELINE draw: as lowq_scan_restage,\n", """#define BBR_WHOLE_LARGE 15000   // corners
+// 1 = a shape with a picture in it, or a very large one (BBR_WHOLE=0, a test: moved by quarter pixels as before).
+static int bbr_has_picture(const WebGPURenderContext* ctx, size_t offset, size_t n)
+{
+	static struct { size_t at, n; int yes; } known[1024];
+	static int on = -1;
+	if (on < 0) { const char* e = getenv("BBR_WHOLE"); on = !(e != NULL && *e == '0'); }
+	if (!on || n == 0 || (offset + n) * 16 > ctx->shape_data_size) return 0;
+	const size_t slot = (offset / 3 * 2654435761u >> 7) & 1023;
+	if (known[slot].at != offset || known[slot].n != n)
+	{
+		const u32* v = (const u32*) ctx->shape_data + offset * 4;
+		int yes = n >= BBR_WHOLE_LARGE;
+		for (size_t i = 0; i < n && !yes; i += 3) yes = (v[i * 4 + 2] & 0xF0u) == 0x40u;
+		known[slot].at = offset; known[slot].n = n; known[slot].yes = yes;
+	}
+	return known[slot].yes;
+}
+
+// render_webgpu_draw_shape's pass for a TIMELINE draw: as lowq_scan_restage,
+"""),
+ ("	if (!hqs_affine(ctx, transform_id, kd, k, &scale)) return;\n", """	bbr_whole = bbr_has_picture(ctx, offset, nv);
+	const int placed = hqs_affine(ctx, transform_id, kd, k, &scale);
+	if (!placed) { bbr_whole = 0; return; }
+"""),
+ # Their curves are stepped in the stage's floats, which asked for another scan at every place where a wall crosses a
+ # power of two: 0.2 seconds each. The ties it settles are a sixteenth of a pixel.
+ ("	const HqsKept* kept = hqs_find_at(h, hqs_frame, kd);\n", "	const HqsKept* kept = hqs_find_at(h, hqs_frame, kd);\n	bbr_whole = 0;\n"),
+ ("		if (tag != e->tag)\n		{\n			hqs_hash(h, &tag", "		if (tag != e->tag && !bbr_whole)\n		{\n			hqs_hash(h, &tag"),
+ # BBR_SCANLOG=1, a test: which shapes had to be scanned in play, and how long it took.
+ ("	hqs_keep(h, scanned ? hqs_vn : 0, !scanned, soup ? kd : NULL);\n", """	hqs_keep(h, scanned ? hqs_vn : 0, !scanned, soup ? kd : NULL);
+	{
+		static int log = -1;
+		if (log < 0) log = getenv("BBR_SCANLOG") != NULL;
+		const double ms = (double) (SDL_GetTicksNS() - bbr_scan_from) / 1e6;
+		if (log && ms > 5.0) fprintf(stderr, "[scan] %.0f ms: shape %zu, %zu corners, scale %.4f %.4f, frame %d %d far %d %d phase %d %d, picture %d, soup %d, %zu KB, kept %zu MB\\n",
+			ms, offset, nv, kd[0] * 20.0, kd[4] * 20.0, hqs_frame[0], hqs_frame[1], bbr_hqs_far[0], bbr_hqs_far[1], hqs_phase[0], hqs_phase[1],
+			bbr_has_picture(ctx, offset, nv), soup, (hqs_vn + hqs_rn) * 16 >> 10, hqs_kept_bytes >> 20);
+	}
+"""),
+ ("	// Pieces that are not scanned come from the stroke pass's copy.\n	const u32 used", "	const Uint64 bbr_scan_from = SDL_GetTicksNS();\n	// Pieces that are not scanned come from the stroke pass's copy.\n	const u32 used"),
+ ("q[2] = hqs_phase[0]; q[5] = hqs_phase[1]; }", "q[2] = hqs_phase[0] + 4.0 * bbr_hqs_far[0]; q[5] = hqs_phase[1] + 4.0 * bbr_hqs_far[1]; }"),
 ]
 
 def apply(s):

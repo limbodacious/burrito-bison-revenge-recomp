@@ -135,6 +135,23 @@ patch("RecompiledABC/abc68_methods.c", [
      "\t{ static Avm2InlineCache __ic; stk[sp - 1] = avm2_op_getproperty_static_ic(act, stk[sp - 1], 55, &__ic); }\n"
      "\tstk[sp++] = avm2_integer(10);\n"
      "\tsp -= 3; stk[sp] = avm2_op_constructprop(act, stk[sp], 140, &stk[sp + 1], 2); sp++;\n")], "BBR-BELL")
+# always: what records.txt and the pause on leaving the window need to know (winport/win_records.c), and the controller's shake
+def at(n, m, more):   # first thing in method m, which has n locals
+    s = f"\tavm2_setup_locals(loc, {n}, act, {m});\n"
+    return s, s + more
+patch("RecompiledABC/abc5_methods.c", [   # GameplayMain: failed, sendKongStats, onThroughTheBag, and the throw (the clock back to 0)
+    at(2, 13, "\tbbr_flight_over();\n"),
+    at(1, 14, "\tbbr_flight_end(1);\n"),
+    ("\t// 227: SetPropertyStatic mn[172] elapsedTime\n", "\tbbr_flight_start();\n\t// 227: SetPropertyStatic mn[172] elapsedTime\n"),
+    ("\t// 5: CallProperty mn[269] showEnding, args=0\n", "\tbbr_flight_end(0);\n\t// 5: CallProperty mn[269] showEnding, args=0\n"),
+    ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nvoid bbr_flight_start(void), bbr_flight_over(void), bbr_flight_end(int);   // BBR-RECORDS\n')], "BBR-RECORDS")
+patch("RecompiledABC/abc333_methods.c", [   # Door.checkDoorsMissions: which giant door it is
+    (f'\t// {op}: PushString str[{s}] "rainbows_{w}"\n', f'\tbbr_record_door({i});\n\t// {op}: PushString str[{s}] "rainbows_{w}"\n')
+    for i, (op, s, w) in enumerate([(36, 150, "ra"), (124, 160, "sd"), (202, 161, "gf"), (280, 162, "wm")])] + [
+    ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nvoid bbr_record_door(int);   // BBR-RECORDS\n')], "BBR-RECORDS")
+patch("RecompiledABC/abc98_methods.c", [   # ExtendedCam.camShake(time, amplitudeY, amplitudeX, cadency)
+    at(6, 33, "\twin_pad_shake(avm2_coerce_to_number(act->ctx, loc[1]), avm2_coerce_to_number(act->ctx, loc[2]), avm2_coerce_to_number(act->ctx, loc[3]));\n"),
+    ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nvoid win_pad_shake(double, double, double);   // BBR-RUMBLE\n')], "BBR-RUMBLE")
 import patch_wide_game; patch_wide_game.apply_game(patch)   # BBR_WIDE: the arena's stands
 # always: a gate's pieces come out of the gate itself. MiniDoor.open3 puts them where Bison is, which at speed is well past it
 # (the way out is touched from 2447 units on, the drawing ends at 2588; its right crack is at 2537).

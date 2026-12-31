@@ -20,6 +20,9 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 - Keeps your saves as files and imports old Flash saves.
 - Fills a wide screen, draws sharper art and turns the loud crowd down.
 - Hides the ads and website buttons. You can bring them back.
+- Pauses when you switch to another window and shakes the controller on big hits.
+- Keeps full speed on a slow PC by skipping pictures.
+- Writes your best times and lifetime totals to `records.txt` next to the program.
 - A `settings.ini` file with a plain explanation above every option.
 
 ## What you need
@@ -58,12 +61,16 @@ Delete `settings.ini` to go back to the defaults. These are the ones people chan
 | `widescreen` | `1`, `0` | Fill a wide screen, or keep the original narrower picture |
 | `skip_intro` | `0`, `1` | `1` goes straight to the title screen |
 | `mute` | `0`, `1` | `1` turns off all sound |
+| `music_volume`, `sound_volume` | `100` | How loud the music and the sounds are, in percent |
 | `quiet_crowd` | `1`, `0` | `1` makes the cheering crowd half as loud |
 | `song_1` to `song_4` | `33`, `33`, `33`, `0` | How often each song plays during a flight. `0` is never |
 | `game_speed` | `100` | Speed in percent. `50` is half speed, the slowest |
+| `pause_when_away` | `1`, `0` | `1` pauses the flight when you switch to another window |
+| `rumble` | `1`, `0` | `1` shakes the controller on big hits |
 | `flight_timer` | `auto`, `1`, `0` | A clock for your flight. `auto` shows it after you beat the game |
 | `original_shop` | `0`, `1` | `1` brings back the ads, logos and website buttons |
 | `juicy_beast_logo` | `auto`, `1`, `0` | `1` shows the JUICY BEAST logo on the loading screen. `auto` does what `original_shop` says |
+| `keep_speed` | `1`, `0` | On a slow PC, `1` skips pictures and keeps the speed, `0` slows the game down |
 | `low_graphics` | `0`, `1` | `1` is rougher but much lighter on a slow PC |
 | `renderer` | `auto`, `opengl`, `vulkan`, `dx12`, `software` | How the game talks to the graphics chip |
 

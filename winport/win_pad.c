@@ -5,6 +5,9 @@
 //   A           left click (held: drag, as with the mouse)         X, RT  Space: launch, stomp/rocket, retry
 //   Start, Back P: pause and resume
 //
+// Rumble: the game shakes its camera on every big hit, and the pad shakes with it (rumble = 1, BBR_RUMBLE=0 turns
+// it off). tools/patch_game.py calls win_pad_shake from ExtendedCam.camShake.
+//
 // BBR_PADTEST=<file> plugs in a pretend pad and works it from the file, so this can be tried with no pad. A line
 // is "<ms after the first frame> <name> <value>", in time order. name: an SDL button (a x start back dpup dpdown
 // dpleft dpright) with value 1 or 0, an SDL axis (leftx lefty righttrigger) with -32768..32767, or plug, unplug
@@ -157,6 +160,13 @@ static FILE* test_file;
 static SDL_JoystickID test_id;
 static SDL_Joystick* test_stick;
 
+static bool SDLCALL test_rumble(void* user, Uint16 low, Uint16 high)
+{
+	(void) user;
+	fprintf(stderr, "[pad] rumble %u %u\n", low, high);
+	return true;
+}
+
 static void test_plug(void)
 {
 	if (test_id != 0) return;
@@ -166,6 +176,7 @@ static void test_plug(void)
 	d.naxes = SDL_GAMEPAD_AXIS_COUNT;
 	d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
 	d.name = "Pretend pad";
+	d.Rumble = test_rumble;
 	test_id = SDL_AttachVirtualJoystick(&d);
 	test_stick = test_id != 0 ? SDL_OpenJoystick(test_id) : NULL;
 	if (test_stick == NULL) { fprintf(stderr, "[pad] ERROR pretend pad: %s\n", SDL_GetError()); return; }
@@ -210,6 +221,32 @@ static void test_step(Uint64 now)
 		else if (test_stick != NULL && a != SDL_GAMEPAD_AXIS_INVALID) SDL_SetJoystickVirtualAxis(test_stick, a, (Sint16) value);
 		else fprintf(stderr, "[pad] ERROR test line: %s\n", name);
 	}
+}
+
+// --- rumble -----------------------------------------------------------------
+static float shake;         // how strong it is now, 0 to 1
+static Uint64 shake_end;
+
+// frames: how long, 45 a second. up, side: how far the camera moves, in pixels (3 when fast, 50 for the hardest hit)
+void win_pad_shake(double frames, double up, double side)
+{
+	const char* e = getenv("BBR_RUMBLE");
+	if (!on || (e != NULL && e[0] == '0')) return;
+	const double far = SDL_max(SDL_fabs(up), SDL_fabs(side));
+	if (!(far >= 2) || !(frames > 0)) return;
+	const float strength = (float) SDL_min(0.15 + far / 55.0, 1.0);
+	const Uint64 now = SDL_GetTicks();
+	if (now < shake_end && strength < shake) return;   // a light one does not cut a hard one short
+	const Uint32 ms = (Uint32) SDL_clamp(frames * 1000.0 / 45.0, 120.0, 1500.0);
+	shake = strength; shake_end = now + ms;
+	for (int i = 0; i < MAX_PADS; i++)
+		if (pads[i] != NULL) SDL_RumbleGamepad(pads[i], (Uint16) (strength * 65535), (Uint16) (strength * strength * 65535), ms);
+}
+
+void win_pad_still(void)
+{
+	shake_end = 0;
+	for (int i = 0; i < MAX_PADS; i++) if (pads[i] != NULL) SDL_RumbleGamepad(pads[i], 0, 0, 0);
 }
 
 // --- what win_platform.c calls ----------------------------------------------

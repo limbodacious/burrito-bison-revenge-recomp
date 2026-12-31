@@ -38,6 +38,9 @@ int avm2_render_present(Avm2Context* ctx)
 				now_ms = emscripten_get_now();
 			}
 """),
+        # with keep_speed the time a late step lost is made up, unless it is a long stop
+        ("if (remain_ms < -frame_budget_ms) next_due_ms = now_ms;",
+         "extern int bbr_skip_on(void);\n\t\t\t\t\tif (remain_ms < -frame_budget_ms * (bbr_skip_on() ? 4.0 : 1.0)) next_due_ms = now_ms;"),
     ],
 }
 

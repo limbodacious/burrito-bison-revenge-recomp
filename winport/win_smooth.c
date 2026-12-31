@@ -8,6 +8,10 @@
 // Off unless asked for. BBR_SMOOTH=auto (smooth_drawing = 1 in settings.ini) starts on, switches off when steps
 // run late or the PC is too busy, and tries again later. BBR_SMOOTH=0 / 1 forces it.
 // Hooks: tools/patch_smooth.py.
+//
+// keep_speed (BBR_SKIP, on unless 0; test runs only with 1): a step that is late is not drawn, at most two in a row,
+// so a slow PC shows fewer pictures and the game keeps its speed. Not together with smooth drawing.
+// BBR_SKIPTEST=<ms> makes each picture take that much longer, to try it on a fast PC.
 #include <math.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -264,12 +268,46 @@ static void judge(double period)
 	memset(&w, 0, sizeof(w));
 }
 
+static int skipping = -1;
+static double step_due, step_ms;   // when this step was due, and how long one is
+int bbr_skip_on(void)
+{
+	if (skipping < 0)
+	{
+		const char* e = getenv("BBR_SKIP");
+		const char* fps = getenv("BBR_FPS");
+		skipping = e != NULL ? e[0] != '0' : !(getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP"));
+		if (fps != NULL && atoi(fps) == 2) skipping = 0;
+	}
+	return skipping;
+}
+
+static int draw_or_skip(Avm2Context* ctx)
+{
+	static int row, skipped, steps, slow = -1;
+	if (slow < 0) { const char* e = getenv("BBR_SKIPTEST"); slow = e != NULL ? atoi(e) : 0; }
+	if (++steps == 225)
+	{
+		if (skipped > 0 && getenv("BBR_FPS") != NULL) fprintf(stderr, "[skip] %d of %d pictures left out\n", skipped, steps);
+		steps = skipped = 0;
+	}
+	if (bbr_skip_on() && step_due > 0.0 && row < 2 && emscripten_get_now() > step_due + step_ms)
+	{
+		row++; skipped++;
+		return bbr_smooth_poll(ctx);
+	}
+	row = 0;
+	if (slow > 0) SDL_Delay((Uint32) slow);
+	return avm2_render_present(ctx);
+}
+
 // In place of avm2_render_present: returns nonzero when the window was closed.
 int bbr_smooth_present(Avm2Context* ctx)
 {
 	start_up();
 	fresh = 0;
-	if (forced == 0 || !bbr_smooth_ready()) return avm2_render_present(ctx);
+	if (!bbr_smooth_ready()) return avm2_render_present(ctx);
+	if (forced == 0) return draw_or_skip(ctx);
 	const int hidden = out_of_sight();
 	if (!on || hidden)
 	{
@@ -287,6 +325,7 @@ int bbr_smooth_present(Avm2Context* ctx)
 void bbr_smooth_wait(Avm2Context* ctx, double due, double period)
 {
 	start_up();
+	step_due = due; step_ms = period;
 	if (forced == 0 || !bbr_smooth_ready()) return;
 	const double since = due - period;   // when this step was due
 	double now = emscripten_get_now(), used = now - since;
