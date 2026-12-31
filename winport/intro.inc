@@ -159,6 +159,25 @@ static void bbr_hold(Avm2Context* ctx, Avm2Object* o, uint16_t frame)   // a cli
 	c->playing = 0;
 }
 
+// The [adult swim] games logo (character 4020 at the intro's id base) on the loading screen. Unset follows original_shop.
+static void bbr_hide_logo(Avm2Context* ctx)
+{
+	static int show = -1;
+	if (show < 0)
+	{
+		const char* v = getenv("BBR_SHOW_LOADLOGO");
+		if (v == NULL) v = getenv("BBR_MONEY_BUTTON");
+		show = v != NULL && v[0] == '1';
+	}
+	Avm2DisplayObjectExt* x = show ? NULL : avm2_display_ext_of(ctx, g_bbr_intro);
+	for (uint32_t i = 0; x != NULL && i < x->render_len; i++)
+	{
+		Avm2DisplayObjectExt* c = avm2_display_ext_of(ctx, x->render_list[i]);
+		if (c != NULL && c->char_id == 4020 && c->visible)
+			avm2_set_public_property(ctx, avm2_object_value(x->render_list[i]), "visible", 7, avm2_bool(0));
+	}
+}
+
 static void bbr_still(Avm2Context* ctx, Avm2Object* o)   // a clip and all in it stay on frame 1
 {
 	bbr_hold(ctx, o, 1);
@@ -172,6 +191,7 @@ static int bbr_bar_step(Avm2Context* ctx)
 	Avm2Object* pre = bbr_child(ctx, g_bbr_intro, "preloader");
 	Avm2DisplayObjectExt* p = pre != NULL ? avm2_display_ext_of(ctx, pre) : NULL;
 	const int t = g_bbr_load++;
+	bbr_hide_logo(ctx);
 	if (p == NULL || p->timeline == NULL || t >= BAR_IN + BAR_FILL + BAR_FULL) return 0;
 
 	// The other clips have no code here to stop them: the ad box off the screen, the two logos at rest.
@@ -204,6 +224,7 @@ void bbr_intro_step(Avm2Context* ctx)
 	bbr_state_context(ctx);
 	if (g_bbr_cover != NULL) bbr_cover_step(ctx);
 	if (g_bbr_intro == NULL) return;
+	bbr_hide_logo(ctx);
 	Avm2DisplayObjectExt* sext = avm2_display_ext_of(ctx, ctx->stage);
 	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_intro);
 	if (g_bbr_load >= 0)

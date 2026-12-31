@@ -75,10 +75,8 @@ for rel in patch_shop.FILES:   # no GET MORE MONEY in the shop, share buttons ke
     t = patch_shop.apply(rel, s)
     if t == s: print("already patched:", rel); continue
     f.write_text(t, encoding="utf-8", newline="\n"); print("patched:", rel)
-patch("RecompiledTags/tagMain.c", [   # the achievement said "cybord jawbreaker": its letter d becomes a g (code 185)
-    ("\ttagDefineText(app_context, CHARID(1478), 4524, 28,", "\ttext_data[4524 + 26] = 185;   // BBR-CYBORG\n\ttagDefineText(app_context, CHARID(1478), 4524, 28,")], "BBR-CYBORG")
-patch("RecompiledTags/tagMain.c", [   # with the intro linked in, the letters are read from a copy made before this (ng_shared.c)
-    ("\ttext_data[4524 + 26] = 185;   // BBR-CYBORG\n", "\ttext_data[4524 + 26] = 185;   // BBR-CYBORG\n\tapp_context->text_data[4524 + 26] = 185;   // BBR-CYBCOPY\n")], "BBR-CYBCOPY")
+patch("RecompiledABC/abc_timeline.c", [   # the achievement said "cybord jawbreaker": letter 68 (d) becomes 71 (g) in the table the drawing reads
+    ("\t{ 48, 68, 3749, 220, 0.013671875f, 0x591226u },", "\t{ 48, 71, 3749, 220, 0.013671875f, 0x591226u },   // BBR-CYBORG")], "BBR-CYBORG")
 patch("RecompiledABC/abc378_methods_0.c", [   # MainChar.throwMe: which song this flight (winport/win_songs.c)
     ("""292, &__ic); }
 \t// 4: IfFalse -> 11
