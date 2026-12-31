@@ -8,7 +8,7 @@ import ctypes, hashlib, json, msvcrt, os, pathlib, shutil, subprocess, sys, time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD = ROOT/"build"
 COUNTER = os.environ.get("BBR_COUNTER")   # bug_runs.py, if it is somewhere else
-TESTS = {"same": 3, "check": 1, "hunt": 2, "player": 1}   # how many ways of breaking the game each must catch
+TESTS = {"same": 3, "check": 1, "hunt": 2, "player": 1, "fly": 2}   # how many ways of breaking the game each must catch
 _lock = None
 
 def stop(why): sys.exit(f"ERROR guard: {why}")
@@ -99,7 +99,7 @@ class Bug:
         if r.returncode: stop(f"the run could not be counted: {r.stdout[-300:]}{r.stderr[-300:]}")
         return r.stdout.strip()
 
-def proof_key(test): return digest(*(ROOT/"tools"/f"{n}.py" for n in dict.fromkeys((test, "gamewin", "player"))))
+def proof_key(test): return digest(*(ROOT/"tools"/f"{n}.py" for n in dict.fromkeys((test, "gamewin", "player", *(["bars"] if test == "fly" else [])))))
 def proving(): return os.environ.get("BBR_PROVING") == str(ROOT)
 def proof(test):
     if proving(): return
