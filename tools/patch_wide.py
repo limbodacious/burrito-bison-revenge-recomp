@@ -384,6 +384,8 @@ static void bbr_wide_before(Avm2Context* ctx)
 {
 	SWFAppContext* app = ctx->app;
 	if (!bbr_wide_on() || app->stage_to_ndc == NULL) return;
+	extern void win_picture_size(SWFAppContext*);
+	win_picture_size(app);   // from the first picture on
 	if (app->stage_to_ndc != bbr_wide_ndc) bbr_wide_base = app->stage_to_ndc;
 	const double vw = app->render_width > 0 ? (double) app->render_width : (double) app->width;
 	const double vh = app->render_height > 0 ? (double) app->render_height : (double) app->height;

@@ -989,6 +989,17 @@ static int stage_pos(SWFAppContext* app, float x, float y, float* px, float* py)
 	return in;
 }
 
+// Before a picture's matrix is worked out (tools/patch_wide.py): the size it will have. The surface itself changes
+// later, in win_picture_frame; without this the first picture, and the first after each resize, was made for the old
+// size: the loading screen came up stretched and then snapped into place.
+void win_picture_size(SWFAppContext* app)
+{
+	game_app = app;   // win_poll comes after the first picture: that one was 720x480, pulled over the whole window
+	int w = game_app->render_width, h = game_app->render_height;
+	win_window_frame(&w, &h);
+	if (w > 0 && h > 0) { game_app->render_width = w; game_app->render_height = h; }
+}
+
 // Before each picture (tools/patch_scale.py). 1: it is drawn at another size from now on.
 int win_picture_frame(int* w, int* h, float* scale)
 {
