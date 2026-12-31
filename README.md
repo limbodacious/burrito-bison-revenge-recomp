@@ -10,7 +10,7 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 
 **You need your own copy of the game.** This download has no game files, art or sound. It is a builder: you give it your `.swf` file and it makes the program on your PC.
 
-**Work in progress.** Menu, flight, shop, sound and saving run. There are still stalls, and on some Intel graphics chips the graphics driver can reset and close the game. The build steps have not yet been run start to finish on a clean PC.
+**Work in progress.** Menu, flight, shop, sound and saving run. There are still stalls, and on some Intel graphics chips the graphics driver can reset and close the game.
 
 ## What it does
 
@@ -18,13 +18,15 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 - Draws with Vulkan, DirectX 12 or OpenGL.
 - Controller support, fullscreen and window sizes.
 - Keeps your saves as files and imports old Flash saves.
-- A `settings.ini` file for the options.
+- Fills a wide screen, draws sharper art and turns the loud crowd down.
+- Hides the ads and website buttons. You can bring them back.
+- A `settings.ini` file with a plain explanation above every option.
 
 ## What you need
 
 - The original Kongregate file `bbr_k.swf` (8,590,579 bytes). Other versions are refused.
 - A processor with AVX2 and BMI2 (most from 2015 on).
-- About 6 GB of free space and an internet connection for the first build.
+- 1.6 GB of free space and an internet connection for the build.
 
 ## Download and install
 
@@ -32,33 +34,37 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 2. In your Downloads folder, right-click the zip and click **Extract All**. A short path such as `C:\games` works best.
 3. In the extracted folder, drag your `bbr_k.swf` file onto **Build.bat**.
 4. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. If it asks **Do you want to run this file?**, click **Run**.
-5. Wait. The build needs 1.6 GB free while it runs, uses your Python and Node if you have them and downloads what is missing, and can take over half an hour on a slow PC. When it finishes it removes everything it only needed for building, which leaves a game of about 130 MB.
+5. Wait. The build uses your Python and Node if you have them and downloads what is missing, and can take over half an hour on a slow PC. When it finishes it removes everything it only needed for building, which leaves a game of about 130 MB.
 6. When you see **Done**, a folder opens. Double-click **BurritoBisonRevenge.exe**.
 
 Keep the two `.dll` files next to the program. Do not share the built folder: the program contains the game.
 
 ## Use
 
+- **Mouse and keyboard:** click or press Space to launch and to slam down, P pauses.
 - **Controller (XInput):** left stick or arrow buttons move the pointer, A clicks, X or right trigger is Space, Start or Back pauses.
 - **Window:** F11 or Alt+Enter for fullscreen, F9 for the next window size.
 
 ### Settings
 
-The first start writes `settings.ini` next to the program. Change a value and start the game again.
+1. Start the game once. It writes `settings.ini` next to the program.
+2. Close the game and open `settings.ini`. Each option has an explanation above it.
+3. Change the word or number after the `=`, save the file and start the game again.
+
+Delete `settings.ini` to go back to the defaults. These are the ones people change most; the default comes first.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| `renderer` | `auto`, `vulkan`, `dx12`, `opengl`, `software` | Which way it talks to the graphics chip |
-| `smoothing` | `full`, `plain` | `full` draws edges as Flash does. `plain` is lighter on the chip |
-| `fast_smoothing` | `1`, `0` | `0` draws full smoothing the older way |
-| `reset_workaround` | `1`, `0` | Experimental try against driver resets |
-| `vsync` | `1`, `0` | Match the screen's refresh |
-| `show_fps` | `0`, `1` | Write the frame rate to the log |
-| `mute` | `0`, `1` | No sound |
-| `skip_intro` | `0`, `1` | Go straight to the game |
-| `loading_bar` | `1`, `0` | Show the loading bar |
-| `quiet_crowd` | `1`, `0` | The crowd before a launch at half volume |
-| `original_shop` | `0`, `1` | `1` shows the shop without this port's changes |
+| `widescreen` | `1`, `0` | Fill a wide screen, or keep the original narrower picture |
+| `skip_intro` | `0`, `1` | `1` goes straight to the title screen |
+| `mute` | `0`, `1` | `1` turns off all sound |
+| `quiet_crowd` | `1`, `0` | `1` makes the cheering crowd half as loud |
+| `song_1` to `song_4` | `33`, `33`, `33`, `0` | How often each song plays during a flight. `0` is never |
+| `game_speed` | `100` | Speed in percent. `50` is half speed, the slowest |
+| `flight_timer` | `auto`, `1`, `0` | A clock for your flight. `auto` shows it after you beat the game |
+| `original_shop` | `0`, `1` | `1` brings back the ads, logos and website buttons |
+| `low_graphics` | `0`, `1` | `1` is rougher but much lighter on a slow PC |
+| `renderer` | `auto`, `opengl`, `vulkan`, `dx12`, `software` | How the game talks to the graphics chip |
 
 ### Saves
 
@@ -79,7 +85,8 @@ The first start writes `settings.ini` next to the program. Change a value and st
 | `Need both original SWFRecomp.js and SWFRecomp.wasm` | The converter's website changed, see below |
 | `already exists. Use tools/build_win.py all` | Run `Build.bat` again, it continues from the converted game |
 | The program stops at once with an illegal instruction | Your processor is too old for this build |
-| The screen flickers and the game closes | The graphics driver reset. Try `renderer = dx12` or `smoothing = plain` |
+| The screen flickers and the game closes | The graphics driver reset. Try another `renderer`, then `low_graphics = 1` |
+| The game is slow | Set `low_graphics = 1` in `settings.ini` |
 
 **The converter:** the game is converted by [SWFRecomp-CC](https://github.com/PeerInfinity/SWFRecomp-CC/tree/02621d76b28adefa2c7fb88a974fcf9f5797b559). Its website only serves the newest converter. If that changes, the builder stops. A saved copy of `SWFRecomp.js` and `SWFRecomp.wasm` from the December 26, 2026 version can go in a `recompiler` folder.
 
