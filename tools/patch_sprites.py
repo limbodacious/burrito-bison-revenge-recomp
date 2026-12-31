@@ -107,6 +107,7 @@ enum { SPR_DYNAMIC, SPR_LAYER, SPR_MASK, SPR_BLEND, SPR_COLOUR, SPR_KIND, SPR_BI
 static struct
 {
 	int on, log, pages, bake;   // bake: BBR_PAINT, see spr_bake
+	int none, lost;   // works that have no picture at this size (too large for a page, or all outside the clip); pictures the file did not take
 	WGPURenderPipeline pipe[2];   // [1]: inside a mask
 	WGPUTexture tex[SPR_PAGES];
 	WGPUBindGroup bg[SPR_PAGES];
@@ -480,6 +481,7 @@ static int SDLCALL spr_writer(void* unused)
 		}
 		SDL_UnlockMutex(g_spr.disk);
 		SDL_LockMutex(g_spr.lock);
+		if (at == 0) g_spr.lost++;
 		if (at != 0 && j->saved >= 0) { g_spr.saved[j->saved].r = j->r; g_spr.saved[j->saved].at = at; }
 		g_spr.job_bytes -= n * 4;
 		free(o);
@@ -1123,7 +1125,7 @@ static SprJob* spr_fill(const SprWork* work, int i, int* bad)
 static int spr_work_go(WebGPURenderContext* ctx, SprShape* sh, SprWork* w, int now)
 {
 	int made = -1;
-	if (!spr_work_ready(w, sh)) { sh->wait = hqs_clock + 30; spr_work_free(w); return -1; }
+	if (!spr_work_ready(w, sh)) { g_spr.none++; sh->wait = hqs_clock + 30; spr_work_free(w); return -1; }
 	if (!now)
 	{
 		for (int i = 0; i < w->pieces; i++)
@@ -2090,6 +2092,8 @@ static void spr_say(void)
 // holds only numbers, for a stage 1080 px high: which shape, how large. S: a whole shape or one paint of it; C: only what
 // shows of it; T: a shape larger than a page, in tiles; K: links between shapes that belong together; G: such a set, painted
 // as one: its two numbers, how many, then for each where, corners, affine, scale.
+// It ends with "paint: <painted> of <wanted> for <w> x <h>": paint_start.py stops the build unless the two are the same.
+// What can have no picture at this size (g_spr.none, plain boxes) is not wanted: at 1080 px 29 shapes are wider than a page.
 static int spr_bake_tiles(WebGPURenderContext* ctx, SprShape* sh, const SprEl* e, const double area[4])
 {
 	int from[2], to[2], made = 0;
@@ -2122,10 +2126,11 @@ static void spr_bake_place(SprEl* e)
 static void spr_bake(WebGPURenderContext* ctx, const char* list)
 {
 	static char line[1 << 18];   // a set of 512 shapes
-	int lines = 0, made = 0;
+	int lines = 0, made = 0, left = 0;
 	unsigned long long sum = 0;
 	FILE* f = g_spr.file == 1 ? fopen(list, "r") : NULL;
 	const double z = ctx->height / 1080.0;
+	g_spr.none = 0;
 #if HQM
 	hqm_now = NULL;
 #endif
@@ -2153,9 +2158,9 @@ static void spr_bake(WebGPURenderContext* ctx, const char* list)
 		if (kind != 'S' && kind != 'C' && kind != 'T' && kind != 'G') continue;
 		lines++;
 		SDL_LockMutex(g_spr.lock);
-		const int full = g_spr.end > (140ll << 20);   // a very large screen: room is left for what a play adds
+		const int full = g_spr.end > (140ll << 20);   // room is left for what a play adds
 		SDL_UnlockMutex(g_spr.lock);
-		if (full) continue;
+		if (full) { left++; continue; }
 		if (kind == 'G')
 		{
 			static SprEl el[SPR_SET];
@@ -2187,7 +2192,8 @@ static void spr_bake(WebGPURenderContext* ctx, const char* list)
 		if (kind != 'S') for (int c = 0; c < 4; c++) area[c] = strtod(p, &p) * z;
 		e.offset = (size_t) a; e.n = (size_t) (b & 0xFFFFFFFFu);   // above: what tells a changed shape from its older painting
 		e.times = 1.0f;
-		if (a + e.n > ctx->shape_data_size / 16 || (e.sh = spr_shape(a, b)) == NULL || e.sh->bad || e.sh->plain) continue;
+		if (a + e.n > ctx->shape_data_size / 16 || (e.sh = spr_shape(a, b)) == NULL || e.sh->bad) continue;
+		if (e.sh->plain) { g_spr.none++; continue; }
 		spr_bake_place(&e);
 		if (!spr_box(ctx, &e)) continue;
 		const int big = e.box[2] - e.box[0] > SPR_PAGE - 8 || e.box[3] - e.box[1] > SPR_HIGH - 8;
@@ -2195,10 +2201,16 @@ static void spr_bake(WebGPURenderContext* ctx, const char* list)
 		                      (int) ceil(area[2]) - e.frame[0], (int) ceil(area[3]) - e.frame[1] };
 		if (kind == 'T' && big) made += spr_bake_tiles(ctx, e.sh, &e, area) > 0;
 		else made += spr_paint(ctx, e.sh, &e, 1, part, 1.0, kind == 'C' && big ? clip : NULL, 1) >= 0;
+		if (e.sh->plain) g_spr.none++;   // found out just now
 	}
 	fclose(f);
 	spr_close();   // what waits is written
-	fprintf(stderr, "paint: %d of %d for %d x %d\n", made, lines, (int) ctx->width, (int) ctx->height);
+	made = made > g_spr.lost ? made - g_spr.lost : 0;
+	fprintf(stderr, "paint: %d of %d for %d x %d", made, lines - g_spr.none, (int) ctx->width, (int) ctx->height);
+	if (left != 0) fprintf(stderr, ", %d left out because the picture file passed 140 MB", left);
+	if (g_spr.lost != 0) fprintf(stderr, ", %d not written to the picture file (is the disk full?)", g_spr.lost);
+	if (g_spr.none != 0) fprintf(stderr, ", %d more are too large for one picture at this size", g_spr.none);
+	fprintf(stderr, "\n");
 	fflush(stderr);
 	_Exit(0);
 }

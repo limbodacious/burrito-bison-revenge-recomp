@@ -235,7 +235,8 @@ if MODE != "runtime":
     import make_settings; print("settings.ini:", make_settings.make(app))   # there before the first start
     import paint_start
     if not paint_start.fresh():
-        print("Painting the game's pictures ahead, so its first start is fast...", flush=True); paint_start.make()
+        print("Painting the game's pictures ahead, so its first start is fast...", flush=True)
+        if not paint_start.make(): sys.exit("Build stopped: start pictures are missing, see the ERROR above.")
     step("the start pictures")
     if (ROOT/"build/from-swf").exists():
         from from_swf import tidy; tidy()
