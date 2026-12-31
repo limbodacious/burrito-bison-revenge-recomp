@@ -159,21 +159,24 @@ static void bbr_hold(Avm2Context* ctx, Avm2Object* o, uint16_t frame)   // a cli
 	c->playing = 0;
 }
 
-// The [adult swim] games logo (character 4020 at the intro's id base) on the loading screen. Unset follows original_shop.
+// The logos on the loading screen, by character at the intro's id base: 4020 [adult swim] games, 4017 JUICY BEAST
+// (the beast's own intro after it is another one). Unset follows original_shop.
+static int bbr_logo_shown(const char* name)
+{
+	const char* v = getenv(name);
+	if (v == NULL) v = getenv("BBR_MONEY_BUTTON");
+	return v != NULL && v[0] == '1';
+}
+
 static void bbr_hide_logo(Avm2Context* ctx)
 {
-	static int show = -1;
-	if (show < 0)
-	{
-		const char* v = getenv("BBR_SHOW_LOADLOGO");
-		if (v == NULL) v = getenv("BBR_MONEY_BUTTON");
-		show = v != NULL && v[0] == '1';
-	}
-	Avm2DisplayObjectExt* x = show ? NULL : avm2_display_ext_of(ctx, g_bbr_intro);
+	static int swim = -1, juicy;
+	if (swim < 0) { swim = bbr_logo_shown("BBR_SHOW_LOADLOGO"); juicy = bbr_logo_shown("BBR_SHOW_JUICYLOGO"); }
+	Avm2DisplayObjectExt* x = swim && juicy ? NULL : avm2_display_ext_of(ctx, g_bbr_intro);
 	for (uint32_t i = 0; x != NULL && i < x->render_len; i++)
 	{
 		Avm2DisplayObjectExt* c = avm2_display_ext_of(ctx, x->render_list[i]);
-		if (c != NULL && c->char_id == 4020 && c->visible)
+		if (c != NULL && ((c->char_id == 4020 && !swim) || (c->char_id == 4017 && !juicy)) && c->visible)
 			avm2_set_public_property(ctx, avm2_object_value(x->render_list[i]), "visible", 7, avm2_bool(0));
 	}
 }

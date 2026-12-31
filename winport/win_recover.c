@@ -44,8 +44,10 @@ static int testing(void)
 }
 
 extern unsigned win_keep_painted, win_keep_left;   // win_platform.c
+extern int win_logs(void);   // win_settings.c
 static void note(const char* cause, const char* did)
 {
+	if (!win_logs()) return;
 	char path[MAX_PATH + 32];
 	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
 	if (!n || n >= MAX_PATH) return;
@@ -164,7 +166,8 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS* p)
 	const int gone = removed();
 	win_crash_report(gone ? "crash after device removed" : "a crash", gone, p);
 	if (gone) reset_seen("crash after device removed");
-	if (!testing()) say(L"The game ran into an error and has to close.\n\nYour saved progress is kept. What happened is in crash-report.txt.");
+	if (!testing()) say(win_logs() ? L"The game ran into an error and has to close.\n\nYour saved progress is kept. What happened is in crash-report.txt."
+		: L"The game ran into an error and has to close.\n\nYour saved progress is kept.");
 	return earlier_filter != NULL ? earlier_filter(p) : EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -251,8 +254,10 @@ __attribute__((constructor)) static void win_recover_start(void)
 static DWORD WINAPI restarted_notice(void* p)
 {
 	(void) p;
-	say(L"The graphics stopped (usually Windows resetting the graphics driver), so the game restarted itself.\n\n"
-	    L"Your saved progress is kept. The run you were in is lost. What happened is in crash-report.txt.");
+	say(win_logs() ? L"The graphics stopped (usually Windows resetting the graphics driver), so the game restarted itself.\n\n"
+	    L"Your saved progress is kept. The run you were in is lost. What happened is in crash-report.txt."
+	    : L"The graphics stopped (usually Windows resetting the graphics driver), so the game restarted itself.\n\n"
+	    L"Your saved progress is kept. The run you were in is lost.");
 	return 0;
 }
 

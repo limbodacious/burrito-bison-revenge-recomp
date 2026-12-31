@@ -2,14 +2,14 @@
 import hashlib
 import os
 from pathlib import Path, PureWindowsPath
-import re
 import shutil
 import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
 import urllib.request
-import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,20 +25,15 @@ NODE = R / "node-v24.19.0/node.exe"
 NODE_HASH = "3602f2bb1a10f2cbab4c36886218a33c1ab3db87290e73b033c46c77147d0237"
 LLVM = R / "llvm-mingw/llvm-mingw-20261215-ucrt-x86_64"
 ZLIB = R / "zlib/zlib-1.3.1"
-ARCHIVES = (
-    ("llvm-mingw", "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
-     "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"),
-    ("wgpu", "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip",
-     "d471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a"),
-    ("sdl3", "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-mingw.zip",
-     "18ae5d4d6fd5ee3d2f1b1333d317f849a3e0ac4dc1c607e2d8adc20a652ad24f"),
-    ("zlib", "https://github.com/madler/zlib/archive/refs/tags/v1.3.1.tar.gz",
-     "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c"),
-)
-
-# Parts of the compiler for other processors and tools the build never runs (about 300 MB).
-UNUSED = re.compile(r"llvm-mingw-[^/]+/((aarch64|armv7|i686|arm64ec)-w64-mingw32/|python/|bin/((aarch64|armv7|i686|arm64ec)-"
-                    r"|liblldb|libpython|clangd|clang-tidy))")
+# Zip files on GitHub. Only the files wintools.sha256 names are fetched out of them, each checked by its own hash:
+# the compiler alone is 256 MB as a whole, and the build needs a fifth of it (tools/list_wintools.py makes the list).
+ZIPS = {
+    "llvm-mingw": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
+    "wgpu": "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip",
+    "sdl3": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-mingw.zip",
+}
+ZLIB_TAR = ("https://github.com/madler/zlib/archive/refs/tags/v1.3.1.tar.gz",
+            "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c")
 
 
 def compiler_env():
@@ -102,62 +97,133 @@ def member(name):
     return Path(*parts)
 
 
-def install_file(data, dest, checking):
-    if checking:
-        local(dest)
-        if not dest.is_file() or digest(dest) != hashlib.file_digest(data, "sha256").hexdigest():
-            raise ValueError(f"Missing or changed tool file {dest}. Use a clean checkout.")
+class Remote:
+    """A file on the web, read in pieces."""
+    def __init__(self, url):
+        self.url = url
+        with self.ask("bytes=0-0") as r:
+            if r.status != 206:
+                raise ValueError(f"No partial downloads from {url}")
+            self.size = int(r.headers["Content-Range"].rsplit("/", 1)[1])
+            self.url = r.geturl()   # where the first address leads, so later pieces skip that step
+
+    def ask(self, part):
+        r = urllib.request.urlopen(urllib.request.Request(self.url, headers={"Range": part}), timeout=60)
+        if not r.geturl().startswith("https://"):
+            raise ValueError("Insecure redirect")
+        return r
+
+    def read(self, start, end):
+        for attempt in range(3):
+            try:
+                with self.ask(f"bytes={start}-{end - 1}") as r:
+                    data = r.read(end - start + 1) if r.status == 206 else b""
+                if len(data) == end - start:
+                    return data
+            except OSError:
+                if attempt == 2:
+                    raise
+        raise ValueError(f"Incomplete download from {self.url}")
+
+
+def contents(far):
+    """name: (where, packed size, size, method) for all files in a zip. Every value is checked again by the file's hash."""
+    tail = far.read(max(0, far.size - 65557), far.size)
+    at = tail.rindex(b"PK\5\6")
+    count, size, start = struct.unpack_from("<HII", tail, at + 10)
+    if 0xFFFFFFFF in (size, start) or count == 0xFFFF:
+        raise ValueError("Unexpected zip format")
+    d, p, out = far.read(start, start + size), 0, {}
+    while p < len(d):
+        if d[p:p + 4] != b"PK\1\2":
+            raise ValueError("Damaged zip list")
+        method, = struct.unpack_from("<H", d, p + 10)
+        packed, full, n, extra, note = struct.unpack_from("<IIHHH", d, p + 20)
+        where, = struct.unpack_from("<I", d, p + 42)
+        out[d[p + 46:p + 46 + n].decode("utf-8")] = (where, packed, full, method)
+        p += 46 + n + extra + note
+    return out
+
+
+def wanted(folder):
+    """The files of one zip the build needs: name: hash."""
+    lines = Path(__file__).with_name("wintools.sha256").read_text(encoding="utf-8").splitlines()
+    rows = (line.split(" ", 2) for line in lines if line)
+    return {name: want for want, where, name in rows if where == folder}
+
+
+def get_zip(folder, pool):
+    dest, need = local(R / folder), wanted(folder)
+    if dest.exists():
+        for name, want in need.items():
+            f = local(dest / member(name))
+            if not f.is_file() or digest(f) != want:
+                raise ValueError(f"Missing or changed tool file {f}. Use a clean checkout.")
         return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with dest.open("xb") as target:
-        shutil.copyfileobj(data, target)
+    far = Remote(ZIPS[folder])
+    have = contents(far)
+    if missing := need.keys() - have.keys():
+        raise ValueError(f"Not in {folder}: {min(missing)}")
+    # Files that lie close together come in one piece, up to 4 MB.
+    pieces, last = [], None
+    for name in sorted(need, key=lambda n: have[n][0]):
+        where, packed = have[name][:2]
+        end = min(where + 30 + len(name.encode()) + 256 + packed, far.size)   # 256: more than a zip's own notes on a file take
+        if last and where - last[1] < 100_000 and end - last[0] < 4 << 20:
+            last[1] = max(last[1], end)
+            last[2].append(name)
+        else:
+            last = [where, end, [name]]
+            pieces.append(last)
+
+    with tempfile.TemporaryDirectory(dir=R) as stage:
+        out = Path(stage) / "files"
+
+        def get(piece):
+            start, end, names = piece
+            data = far.read(start, end)
+            for name in names:
+                where, packed, full, method = have[name]
+                p = where - start
+                n, extra = struct.unpack_from("<HH", data, p + 26)
+                p += 30 + n + extra
+                body = data[p:p + packed]
+                if method == 8:
+                    body = zlib.decompressobj(-15).decompress(body, full + 1)
+                if hashlib.sha256(body).hexdigest() != need[name]:
+                    raise ValueError(f"Wrong SHA-256 for {name} from {ZIPS[folder]}")
+                f = out / member(name)
+                f.parent.mkdir(parents=True, exist_ok=True)
+                with f.open("xb") as target:
+                    target.write(body)
+        list(pool.map(get, pieces))
+        out.rename(dest)
 
 
-def unpack(src, out, checking=False):
-    # Only create ordinary files, under a new private directory. Never restore
-    # archive metadata, links, devices, or permissions. Publish only on success.
-    if src.suffix == ".zip":
-        with zipfile.ZipFile(src) as z:
-            for item in z.infolist():
-                if UNUSED.match(item.orig_filename):
-                    continue
-                dest = out / member(item.orig_filename)
-                if stat.S_ISLNK(item.external_attr >> 16):
-                    raise ValueError("Link in ZIP")
-                if item.is_dir():
-                    continue
-                with z.open(item) as data:
-                    install_file(data, dest, checking)
-    else:
+def get_zlib():
+    url, want = ZLIB_TAR
+    if local(ZLIB).is_dir():
+        return
+    src = fetch(url, R / "dl" / url.rsplit("/", 1)[1], want)
+    with tempfile.TemporaryDirectory(dir=R) as stage:
+        out = Path(stage) / "files"
         with tarfile.open(src, "r:gz") as tar:
             for item in tar:
                 rel = member(item.name)
-                if item.isdir():
-                    continue
-                if not item.isfile():
-                    raise ValueError("Non-file in tar")
-                if len(rel.parts) != 2 or rel.parts[0] != "zlib-1.3.1" or rel.suffix not in (".c", ".h"):
-                    continue
-                dest = out / rel
-                with tar.extractfile(item) as data:
-                    install_file(data, dest, checking)
+                if item.isfile() and len(rel.parts) == 2 and rel.parts[0] == ZLIB.name and rel.suffix in (".c", ".h"):
+                    (out / rel.parts[0]).mkdir(parents=True, exist_ok=True)
+                    with tar.extractfile(item) as data, (out / rel).open("xb") as target:
+                        shutil.copyfileobj(data, target)
+        out.rename(local(R / "zlib"))
+    src.unlink()
 
 
 def get_tools():
-    for folder, url, want in ARCHIVES:
-        print(f"Checking {folder}", flush=True)
-        src = fetch(url, R / "dl" / url.rsplit("/", 1)[1], want, 256 << 20)
-        dest = local(R / folder)
-        if dest.exists():
-            unpack(src, dest, checking=True)
-            src.unlink()   # the download is not needed once unpacked
-            continue
-        with tempfile.TemporaryDirectory(dir=R) as stage:
-            out = Path(stage) / "files"
-            out.mkdir()
-            unpack(src, out)
-            out.rename(dest)
-        src.unlink()
+    local(R).mkdir(exist_ok=True)
+    print("Getting the compiler and libraries", flush=True)
+    with ThreadPoolExecutor(4) as each, ThreadPoolExecutor(12) as pool:
+        for job in [each.submit(get_zlib)] + [each.submit(get_zip, folder, pool) for folder in ZIPS]:
+            job.result()
 
 
 def get_converter():
@@ -191,7 +257,7 @@ def get_runtime(bundle):
             path = "SWFModernRuntime/" + rel.relative_to("runtime").as_posix()
         fetch(RAW + path, bundle / rel, want)
     manifest = Path(__file__).with_name("runtime.sha256").read_text().splitlines()
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(12) as pool:
         list(pool.map(get, manifest))
 
 

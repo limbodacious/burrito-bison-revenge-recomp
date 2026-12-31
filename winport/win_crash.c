@@ -57,6 +57,7 @@ static struct { const char* cause; int kind; EXCEPTION_RECORD error; int has_err
 enum { K_CHIP, K_CRASH, K_FREEZE };
 
 static const char* beside(const char* name);
+static FILE* report(const char* name, const char* mode);
 static void put(FILE* f, const char* form, ...);
 static void head(FILE* f, const char* title);
 static unsigned stall_id;
@@ -75,6 +76,9 @@ static const char* beside(const char* name)
 	snprintf(path, sizeof(path), "%s%s", folder, name);
 	return path;
 }
+
+extern int win_logs(void);   // win_settings.c
+static FILE* report(const char* name, const char* mode) { return win_logs() ? bbr_open_a(beside(name), mode) : NULL; }
 
 // --- what the renderer and the game tell it ---------------------------------
 void win_crash_step(const char* label)
@@ -118,7 +122,7 @@ void win_crash_done(unsigned id)   // the chip finished it
 		if (s->done - s->sent > chip_worst_ms) chip_worst_ms = (LONG) (s->done - s->sent);
 		if (id == stall_id && InterlockedExchange(&stalled, 0))
 		{
-			FILE* f = bbr_open_a(beside("crash-report.txt"), "a");
+			FILE* f = report("crash-report.txt", "a");
 			if (f != NULL) { put(f, "  (Frame %u finished after all, %.0f ms after it was sent.)\n\n", id, s->done - s->sent); fclose(f); }
 		}
 	}
@@ -294,7 +298,7 @@ static void look_stalled(void)
 		if (s->id != k || s->state == 0 || s->done != 0) continue;
 		if (now - s->sent < STALL_MS || (stalls != 0 && k <= stall_id)) return;   // the oldest unfinished one decides
 		stall_id = k; stalls++;
-		FILE* f = bbr_open_a(beside("crash-report.txt"), "a");
+		FILE* f = report("crash-report.txt", "a");
 		if (f == NULL) return;
 		head(f, "GRAPHICS CHIP STUCK");
 		put(f, "  Graphics chip: %s\n", chip);
@@ -378,7 +382,7 @@ static void write_report(void)
 		: reset > 0 ? "GRAPHICS DRIVER STOPPED" : room < 300 ? "MEMORY RAN OUT"
 		: what.kind == K_CHIP ? "GRAPHICS LIBRARY STOPPED, NO DRIVER RESET SEEN YET" : "THE GAME'S OWN CODE CRASHED";
 
-	FILE* f = bbr_open_a(beside("crash-report.txt"), "a");
+	FILE* f = report("crash-report.txt", "a");
 	if (f == NULL) return;
 	head(f, title);
 	put(f, "  Noticed by: %s\n", what.cause);
@@ -513,7 +517,7 @@ static void take_sample(IDXGIAdapter3* adapter)
 	sample[samples % SAMPLES] = s;
 	samples++;
 	if (closing || getenv("BBR_REMOTE")) return;   // test runs are killed on purpose: nothing vanished
-	FILE* f = bbr_open_a(beside("running.txt"), "w");   // still here at the next start = the game vanished
+	FILE* f = report("running.txt", "w");   // still here at the next start = the game vanished
 	if (f == NULL) return;
 	fprintf(f, "%lu %llu\n%.0f s after its start: game memory %u MB, PC free %u MB, graphics memory %u MB, processor %d%%, %d frames in 5 s, last click %d,%d\n",
 	        GetCurrentProcessId(), (unsigned long long) time(NULL), s.at / 1000, s.own_mb, s.free_mb, s.chip_mb, s.cpu, s.frames, click_x, click_y);
@@ -555,7 +559,7 @@ static DWORD WINAPI watch(void* unused)
 		{
 			if (still >= FREEZE_S && frozen)
 			{
-				FILE* f = bbr_open_a(beside("crash-report.txt"), "a");
+				FILE* f = report("crash-report.txt", "a");
 				if (f != NULL) { put(f, "  (It came back by itself after about %d s.)\n\n", still); fclose(f); }
 			}
 			seen = n; still = 0;
@@ -572,7 +576,7 @@ static DWORD WINAPI watch(void* unused)
 
 static void look_back(void)   // did the last run end without a word?
 {
-	FILE* f = bbr_open_a(beside("running.txt"), "r");
+	FILE* f = report("running.txt", "r");
 	if (f == NULL) return;
 	unsigned long pid = 0; unsigned long long then = 0; char line[80];
 	const int ok = fgets(line, sizeof(line), f) && sscanf(line, "%9lu %18llu", &pid, &then) == 2 && then <= (unsigned long long) time(NULL);
@@ -589,7 +593,7 @@ static void look_back(void)   // did the last run end without a word?
 	if (!ok) return;
 	const unsigned long long ago = ((unsigned long long) time(NULL) - then) * 1000 + 15000;
 	const int reset = windows_said(L"Display", 4101, ago), power = windows_said(L"Microsoft-Windows-Kernel-Power", 41, ago);
-	f = bbr_open_a(beside("crash-report.txt"), "a");
+	f = report("crash-report.txt", "a");
 	if (f == NULL) return;
 	head(f, power > 0 ? "LAST TIME THE PC WENT DOWN" : reset > 0 ? "LAST TIME THE GAME VANISHED, GRAPHICS DRIVER STOPPED" : "LAST TIME THE GAME VANISHED");
 	put(f, "  It ended without closing and without a crash report: closed by force, or stopped too hard to write one.\n");

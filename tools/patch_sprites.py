@@ -527,7 +527,11 @@ static void spr_open(const WebGPURenderContext* ctx)
 	const char* dir = getenv("SWF_SO_STORE_DIR");
 	char path[1024];
 	if (dir != NULL && strcmp(dir, "save-unlocked") == 0) dir = "save";   // the painted art is the same
-	if (dir != NULL && dir[0] != 0) snprintf(path, sizeof(path), "%s/sprites.bin", dir);
+	if (dir != NULL && dir[0] != 0)
+	{
+		SDL_CreateDirectory(dir);   // a new player has no save folder yet: the loading bar draws before the game's first save
+		snprintf(path, sizeof(path), "%s/sprites.bin", dir);
+	}
 	else { dir = SDL_GetBasePath(); snprintf(path, sizeof(path), "%ssprites.bin", dir != NULL ? dir : ""); }
 	spr_seed(path);
 	const u32 want[4] = { SPR_MAGIC, SPR_VERSION, (u32) sizeof(SprRec), 0 };

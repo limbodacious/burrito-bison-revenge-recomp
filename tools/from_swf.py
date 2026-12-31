@@ -8,7 +8,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 TOOLS = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True   # --check is read-only, even in a clean checkout
@@ -93,26 +95,41 @@ def prepare(files):
             raise ValueError(f"{d.name} already exists. Use tools/build_win.py all for an existing "
                              "conversion or run from a clean checkout.")
     free = shutil.disk_usage(ROOT).free / 1e9
-    if free < 1.6:
-        raise ValueError(f"Needs 1.6 GB free on this drive while building, and it has {free:.1f} GB. "
+    if free < 1.0:
+        raise ValueError(f"Needs 1 GB free on this drive while building, and it has {free:.1f} GB. "
                          "The finished game is about 130 MB.")
-    deps.get_converter()
-    deps.get_tools()
-    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+    took = {}
+
+    def timed(name, job, *args):
+        start = time.time()
+        job(*args)
+        took[name] = time.time() - start
+
+    # The downloads and the three conversions run side by side: the conversions need only the converter.
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp, ThreadPoolExecutor(5) as pool:
         stage = Path(tmp)
         game, extra, tables = (stage / d.name for d in (GAME, MOVIES, TABLES))
-        deps.get_runtime(game)
         extra.mkdir()
-        for name, args in (("game", ()), ("sounds", ("snd_", "2000")), ("intro", ("jb_", "4000"))):
-            src = (game if name == "game" else extra) / (name + ".swf")
-            src.write_bytes(files[name])
-            print(f"Converting {name}", flush=True)
-            convert(src, game if name == "game" else extra / name, *args)
-        run("patch_game.py", game)
-        run("tables_to_binary.py", game / "RecompiledTags/draws.c", tables)
-        (game / "RecompiledTags/draws.c").unlink()   # 356 MB, replaced by the smaller copy in tables
+        loads = [pool.submit(timed, "compiler and libraries", deps.get_tools),
+                 pool.submit(timed, "runtime source", deps.get_runtime, game)]
+        timed("converter", deps.get_converter)
+        print("Converting the game (the longest wait: about a minute without news)", flush=True)
+
+        def small():
+            for name, args in (("sounds", ("snd_", "2000")), ("intro", ("jb_", "4000"))):
+                (extra / f"{name}.swf").write_bytes(files[name])
+                convert(extra / f"{name}.swf", extra / name, *args)
+
+        def big():
+            game.mkdir(exist_ok=True)
+            (game / "game.swf").write_bytes(files["game"])
+            convert(game / "game.swf", game, "--tables", tables)   # its three giant tables go straight to small files
+        for job in loads + [pool.submit(timed, "converting the game", big), pool.submit(timed, "converting sounds and intro", small)]:
+            job.result()
+        timed("game changes", run, "patch_game.py", game)
         for d in (game, extra, tables):
             d.rename(BUILD / d.name)
+    print("Took, side by side: " + ", ".join(f"{name} {s:.0f} s" for name, s in took.items()), flush=True)
     (BUILD / "from-swf").touch()   # made by a player's build, so build_win.py tidies it at the end
 
 
@@ -122,7 +139,7 @@ def tidy():
         return
     print("Removing build files (set BBR_KEEP=1 to keep them)", flush=True)
     for d in ("build/game", "build/movies", "build/tables-orig", "build/win/obj", "build/win/packed",
-              "build/win/patched", "build/win/movies", "build/win/dedup", "build/win/inc", "wintools", "recompiler"):
+              "build/win/patched", "build/win/movies", "build/win/dedup", "build/win/inc", "build/win/unity", "wintools", "recompiler"):
         shutil.rmtree(deps.local(ROOT / d), ignore_errors=True)
 
 
@@ -138,8 +155,12 @@ def main():
         return
     if sys.platform != "win32" or sys.version_info < (3, 11) or struct.calcsize("P") != 8:
         raise ValueError("Requires 64-bit Python 3.11 or later on Windows x64")
+    start = time.time()
     prepare(files)
-    run("build_win.py", "all", "--jobs", "2")
+    ready = time.time()
+    print(f"Downloaded and converted in {(ready - start) / 60:.1f} minutes", flush=True)
+    run("build_win.py", "all")
+    print(f"Whole build: {(time.time() - start) / 60:.1f} minutes", flush=True)
 
 
 if __name__ == "__main__":

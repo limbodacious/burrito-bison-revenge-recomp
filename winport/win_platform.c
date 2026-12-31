@@ -1238,7 +1238,8 @@ static void slow_log(double elapsed, double present, int objects)
 	const double cpu = cpu_ms(), now = emscripten_get_now();
 	if (off < 0)
 	{
-		off = getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP");
+		extern int win_logs(void);   // win_settings.c
+		off = !win_logs() || getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP");
 		DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
 		if (!n || n >= MAX_PATH) { off = 1; return; }
 		while (n > 0 && path[n - 1] != '\\') n--;

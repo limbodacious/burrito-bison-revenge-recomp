@@ -20,6 +20,7 @@ static const Choice choices[] = {
 	{ "vsync", "1", "BBR_VSYNC", NULL }, { "vsync", "0", "BBR_VSYNC", "0" },
 	{ "show_fps", "0", "BBR_FPS", NULL }, { "show_fps", "1", "BBR_FPS", "1" },
 	{ "debug_console", "0", "BBR_CONSOLE", NULL }, { "debug_console", "1", "BBR_CONSOLE", "1" },
+	{ "problem_logs", "0", "BBR_LOGS", NULL }, { "problem_logs", "1", "BBR_LOGS", "1" },
 	{ "mute", "0", "BBR_MUTE", NULL }, { "mute", "1", "BBR_MUTE", "1" },
 	{ "skip_intro", "0", "BBR_NOINTRO", NULL }, { "skip_intro", "1", "BBR_NOINTRO", "1" },
 	{ "loading_bar", "1", "BBR_LOADBAR", NULL }, { "loading_bar", "0", "BBR_LOADBAR", "0" },
@@ -28,6 +29,7 @@ static const Choice choices[] = {
 	{ "money_buttons", "auto", "BBR_SHOW_MONEY", NULL }, { "money_buttons", "1", "BBR_SHOW_MONEY", "1" }, { "money_buttons", "0", "BBR_SHOW_MONEY", "0" },
 	{ "adult_swim_logo", "auto", "BBR_SHOW_ASLOGO", NULL }, { "adult_swim_logo", "1", "BBR_SHOW_ASLOGO", "1" }, { "adult_swim_logo", "0", "BBR_SHOW_ASLOGO", "0" },
 	{ "loading_logo", "auto", "BBR_SHOW_LOADLOGO", NULL }, { "loading_logo", "1", "BBR_SHOW_LOADLOGO", "1" }, { "loading_logo", "0", "BBR_SHOW_LOADLOGO", "0" },
+	{ "juicy_beast_logo", "auto", "BBR_SHOW_JUICYLOGO", NULL }, { "juicy_beast_logo", "1", "BBR_SHOW_JUICYLOGO", "1" }, { "juicy_beast_logo", "0", "BBR_SHOW_JUICYLOGO", "0" },
 	{ "title_links", "auto", "BBR_SHOW_TITLE_LINKS", NULL }, { "title_links", "1", "BBR_SHOW_TITLE_LINKS", "1" }, { "title_links", "0", "BBR_SHOW_TITLE_LINKS", "0" },
 	{ "ending_links", "auto", "BBR_SHOW_ENDING_LINKS", NULL }, { "ending_links", "1", "BBR_SHOW_ENDING_LINKS", "1" }, { "ending_links", "0", "BBR_SHOW_ENDING_LINKS", "0" },
 	{ "ending_ad", "auto", "BBR_SHOW_ENDING_AD", NULL }, { "ending_ad", "1", "BBR_SHOW_ENDING_AD", "1" }, { "ending_ad", "0", "BBR_SHOW_ENDING_AD", "0" },
@@ -117,6 +119,9 @@ static const char defaults[] =
 	"; The [adult swim] games logo on the loading screen.\r\n"
 	"loading_logo = auto\r\n"
 	"\r\n"
+	"; The JUICY BEAST logo on the loading screen.\r\n"
+	"juicy_beast_logo = auto\r\n"
+	"\r\n"
 	"; The [adult swim] games button in the shop.\r\n"
 	"adult_swim_logo = auto\r\n"
 	"\r\n"
@@ -184,7 +189,18 @@ static const char defaults[] =
 	"show_fps = 0\r\n"
 	"\r\n"
 	"; Open a second window with the debug text. 1 = on, 0 = off.\r\n"
-	"debug_console = 0\r\n";
+	"debug_console = 0\r\n"
+	"\r\n"
+	"; Write crashes and slow moments to text files next to the game. 1 = on, 0 = off.\r\n"
+	"problem_logs = 0\r\n";
+
+// crash-report.txt, slow-moments.log, graphics-resets.log and running.txt: only when asked for, and in test runs.
+int win_logs(void)
+{
+	const char* e = getenv("BBR_LOGS");
+	if (e != NULL) return e[0] == '1';
+	return getenv("BBR_REMOTE") || getenv("BBR_PLAY") || getenv("BBR_STEP") || getenv("BBR_DRED");
+}
 
 static char* word(char* s)   // trimmed, lower case
 {

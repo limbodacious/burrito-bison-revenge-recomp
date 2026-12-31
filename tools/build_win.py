@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 B, TAB, OUT = ROOT/"build/game", ROOT/"build/tables-orig", ROOT/"build/win"
 RT, OBJ, PAT, PORT = B/"runtime", OUT/"obj", OUT/"patched", ROOT/"winport"
 MODE = sys.argv[1] if len(sys.argv) > 1 else "all"
-JOBS = int(sys.argv[sys.argv.index("--jobs")+1]) if "--jobs" in sys.argv else 2
+JOBS = int(sys.argv[sys.argv.index("--jobs")+1]) if "--jobs" in sys.argv else os.cpu_count() or 2
 sys.path.insert(0, str(ROOT/"tools"))
 import guard
 if __name__ == "__main__":   # a first build writes about 1 GB; from_swf.py has already checked the space for its own
@@ -23,6 +23,9 @@ Z = ZLIB if ZLIB.is_dir() else ROOT/"emsdk/upstream/emscripten/cache/ports/zlib/
 if not (Z/"zlib.h").is_file(): sys.exit("Missing zlib. Run tools/get_wintools.py first.")
 ENV = compiler_env()
 OBJ.mkdir(parents=True, exist_ok=True)
+STEP = [time.time()]
+def step(name):   # says how long each part of the build took
+    print(f"{name}: {time.time() - STEP[0]:.0f} s", flush=True); STEP[0] = time.time()
 subprocess.run([sys.executable, "-I", str(ROOT/"tools/patch_win.py"), str(B), str(PAT)], check=True)
 
 rt_c = re.search(r"RUNTIME_C=\((.*?)\)", (B/"build.sh").read_text(encoding="utf-8"), re.S)[1].split()
@@ -52,13 +55,14 @@ def pack(asm):
         src = TAB/name; size = sizes[sym] = src.stat().st_size
         out.append(f'\t.bss\n\t.globl {sym}\n\t.p2align 4\n{sym}:\n\t.space {size}\n')
         if sym in REMADE: remade.append((sym, REMADE[sym], zlib.crc32(src.read_bytes()))); continue
-        k = SPLIT.get(sym, 1); z = PACK/f"{sym}.{k}.z9"   # the name says how it was packed, so another way means another file
+        k = SPLIT.get(sym, 1); z = PACK/f"{sym}.{k}.z6"   # the name says how it was packed, so another way means another file
         if not z.exists() or z.stat().st_mtime < src.stat().st_mtime:
             data = src.read_bytes()
-            z.write_bytes(zlib.compress(b"".join(data[i::k] for i in range(k)), 9))
+            z.write_bytes(zlib.compress(b"".join(data[i::k] for i in range(k)), 6))   # 9 takes three times as long and saves nothing
         packed.append((sym, size, z.stat().st_size, k))
         out.append(f'\t.section .rdata,"dr"\n\t.globl packed_{sym}\npacked_{sym}:\n\t.incbin "{z.as_posix()}"\n')
     return "".join(out)
+step("changes to the runtime")
 bt, md = OUT/"big_tables.S", OUT/"movie_data.S"
 write_new(bt, pack(s)); write_new(md, pack((GEN/"movie_data.S").read_text()))
 write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <string.h>\n#include <zlib.h>\n"
@@ -115,6 +119,28 @@ def share(f):
 for files in (rt, game):
     for k in files:
         if k.endswith("abc_timeline"): files[k] = share(files[k])
+step("packing the data")
+
+# Most of the time for a small file goes to reading the same headers again, so small ones are compiled many at a time.
+# A file with our own changes stays alone: two of those can hold a helper with the same name.
+UNITY = OUT/"unity"; UNITY.mkdir(exist_ok=True)
+def together(kind, most):
+    group, size, n = [], 0, 0
+    def close():
+        nonlocal group, size, n
+        if len(group) > 1:
+            f = UNITY/f"abc_{kind}_g{n}.c"; n += 1
+            write_new(f, "".join(f'#include "{x.as_posix()}"\n' for x in group))
+            for x in group: del game[x.stem]
+            game[f.stem] = f
+        group, size = [], 0
+    for x in sorted((f for k, f in game.items() if re.fullmatch(rf"abc\d+_{kind}", k)), key=lambda f: f.name):
+        b = x.stat().st_size
+        if b > most // 2 or b"bbr" in x.read_bytes(): continue
+        if size + b > most: close()
+        group.append(x); size += b
+    close()
+together("tables", 400_000); together("methods", 300_000)
 
 ix = OUT/"inc"; (ix/"memory").mkdir(parents=True, exist_ok=True)
 shutil.copy2(RT/"src/avm2/avm2_bitmap.c", ix/"avm2_bitmap_kernels.inc")
@@ -141,11 +167,14 @@ def changed_header(o):   # a file it includes is newer than it is (clang lists t
     at, files = o.stat().st_mtime, (TAB/n.replace("\\ ", " ") for n in names if n)
     return any(not f.exists() or f.stat().st_mtime > at for f in files)
 
+slow = []
 def compile_one(it):
+    began = time.time(); e = compile_it(it); slow.append((time.time() - began, it[0])); return e
+def compile_it(it):
     stem, f = it; o = OBJ/(stem+".o")
     tmp = OBJ/(stem+".tmp.o")
     # -O1 for the big data-like files (tables, timelines: run once, slow to compile); the game's own code (_methods) gets -O2.
-    opt = "-O1" if "_methods" not in stem and re.match(r"abc.*_(tables|timeline)|abc_timeline|action$|snd_abc|jb_", stem) else "-O2"
+    opt = "-O1" if "_methods" not in stem and re.match(r"abc.*_(tables|timeline)|action$|snd_abc|jb_", stem) else "-O2"
     if f.suffix == ".S": cmd = [CC, "-c", str(f)]
     elif stem.startswith("z_"): cmd = [CC, "-O2", *CPU, "-w", "-c", str(f)]
     else: cmd = [CC, *FLAGS, *(f"-I{i}" for i in INC), opt, "-MMD", "-MF", str(o.with_suffix(".d")), "-c", str(f)]
@@ -159,13 +188,19 @@ def compile_one(it):
     if f.suffix != ".S": stamp.write_text(how)
 
 todo = dict(rt) if MODE == "runtime" else {**rt, **game}
+def work(it):   # a guess at how long a file takes; the longest go first, so no core waits for one at the end
+    n = it[1].stat().st_size
+    return n * (0.03 if it[0].endswith("timeline") else 0 if it[1].suffix == ".S" else 1 if it[0].startswith(("abc", "jb_", "snd_")) else 2)
+todo = dict(sorted(todo.items(), key=work, reverse=True))
 t0, bad = time.time(), 0
 with ThreadPoolExecutor(JOBS) as ex:
     for i, e in enumerate(ex.map(compile_one, todo.items()), 1):
         if e: bad += 1; print(e, flush=True)
         if i % 100 == 0: print(f"{i}/{len(todo)} files, {time.time()-t0:.0f}s, {bad} failed", flush=True)
 print(f"compiled {len(todo)-bad}/{len(todo)} in {time.time()-t0:.0f}s", flush=True)
+if os.environ.get("BBR_TIMES"): print("slowest files:", ", ".join(f"{n} {s:.0f}" for s, n in sorted(slow, reverse=True)[:25]), flush=True)
 if bad: sys.exit(1)
+STEP[0] = time.time()
 if MODE != "runtime":
     app = OUT/"app"; app.mkdir(exist_ok=True)
     rsp = OUT/"objs.rsp"; rsp.write_text("\n".join(f'"{(OBJ/(k+".o")).as_posix()}"' for k in todo), encoding="utf-8")
@@ -179,10 +214,12 @@ if MODE != "runtime":
     if r.returncode: sys.exit(1)
     for dll in (SDL/"bin/SDL3.dll", WG/"lib/wgpu_native.dll"):   # without their debugging names, 5 MB smaller
         subprocess.run([str(LLVM/"bin/llvm-strip.exe"), "-o", str(app/dll.name), str(dll)], env=ENV, check=True)
+    step("making the program")
     import make_settings; print("settings.ini:", make_settings.make(app))   # there before the first start
     import paint_start
     if not paint_start.fresh():
         print("Painting the game's pictures ahead, so its first start is fast...", flush=True); paint_start.make()
+    step("the start pictures")
     if (ROOT/"build/from-swf").exists():
         from from_swf import tidy; tidy()
     if (ROOT/"tools/handover.py").exists(): print("Not for the owner yet: python -I tools/handover.py ready")

@@ -21,7 +21,7 @@ echo Downloading a private copy of Python, nothing is installed...
 "%SystemRoot%\System32\tar.exe" -xf pytool\python.zip -C pytool || goto :nopython
 :build
 if exist build\game (
-  %PY% -I tools\build_win.py all --jobs 2 || goto :stop
+  %PY% -I tools\build_win.py all || goto :stop
 ) else (
   %PY% -I tools\from_swf.py "%SWF%" || goto :stop
 )
