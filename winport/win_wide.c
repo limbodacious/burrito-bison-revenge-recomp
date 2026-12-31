@@ -10,6 +10,9 @@
 int bbr_wide_fly;   // set for each picture drawn: 1 = the sides show the world
 int bbr_wide_right; // the same: 1 = the shop's bell is out on the right side, and can be clicked there
 
+float bbr_wide_hot[8][4];   // buttons out on the right side, places on the stage: x, y, x, y
+int bbr_wide_hot_n;
+
 int bbr_wide_on(void)
 {
 	static int on = -1;
@@ -36,13 +39,15 @@ int bbr_wide_layout(const RECT* c, RECT* r)
 // x: a place in the window, the picture from `left`, w x h. *px: the place on the stage. `in`: it is on
 // the picture. The filled-in sides count as beside the picture, so nothing parked there can be clicked;
 // while flying a click there is a click at the stage's edge.
-int bbr_wide_map(float x, float left, float w, float h, int stage_w, int stage_h, float* px, int in)
+int bbr_wide_map(float x, float left, float w, float h, int stage_w, int stage_h, float* px, float py, int in)
 {
 	const float seen = (float) stage_h * w / h;   // stage units across the picture
 	*px = (x - left) * seen / w - (seen - (float) stage_w) / 2.0f;
 	if (!in) return 0;
 	if (*px >= 0.0f && *px < (float) stage_w) return 1;
 	if (bbr_wide_right && *px >= 0.0f) return 1;
+	for (int i = 0; i < bbr_wide_hot_n; i++)
+		if (*px >= bbr_wide_hot[i][0] && *px <= bbr_wide_hot[i][2] && py >= bbr_wide_hot[i][1] && py <= bbr_wide_hot[i][3]) return 1;
 	if (!bbr_wide_fly) return 0;
 	*px = *px < 0.0f ? 0.5f : (float) stage_w - 0.5f;
 	return 1;

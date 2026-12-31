@@ -11,8 +11,7 @@ stays 720 wide, so camera, spawning, physics and random numbers are untouched. T
   close button) and hole go with the rockets, the shop tutorial's arrow with the bell;
 - the bison's-face transition is drawn 1.22 times as large about the stage's centre: it just covers the 720x480
   stage as made, and covers the whole 853x480 seen from 1.19 on.
-Applied last, to avm2_display.c. Off, nothing differs but one thing, drawn in both shapes of picture: the rocket
-tutorial's gummy is the shop's gummy head (BBR_GUMMY), whose grin winport/intro.inc mends."""
+Applied last, to avm2_display.c. Off, nothing differs."""
 
 FILES = ["avm2_display.c"]
 
@@ -42,13 +41,9 @@ static const struct { uint16_t id, kind; } bbr_wide_ids[] = {
 };
 #define BBR_WIDE_IDS (sizeof(bbr_wide_ids) / sizeof(bbr_wide_ids[0]))
 static uint32_t bbr_wide_at[BBR_WIDE_IDS];   // where each one's points start, + 1; that is what a placed shape keeps
-#define BBR_GUMMY 1444       // the gummy's head in the rocket tutorial's animation
-#define BBR_GUMMY_SHOP 1774  // the one on the shop's tab
-static uint32_t bbr_gummy_at;
 static void bbr_wide_note(uint16_t id, const Avm2DisplayObjectExt* ext)
 {
 	if (ext->shape_vert_count == 0) return;
-	if (id == BBR_GUMMY) bbr_gummy_at = ext->shape_vert_offset + 1;
 	for (size_t i = 0; i < BBR_WIDE_IDS; i++) if (bbr_wide_ids[i].id == id) bbr_wide_at[i] = ext->shape_vert_offset + 1;
 }
 static int bbr_wide_kind_of(const Avm2DisplayObjectExt* ext)
@@ -78,8 +73,6 @@ static int bbr_wide_is_parked(const Avm2Object* obj)
 
 static Mat bbr_wide_face_place(Avm2Context* ctx, const Mat* parent);   // further down
 static int bbr_wide_shape(Avm2Context* ctx, Avm2Object* obj, const Avm2DisplayObjectExt* ext, Mat* w, double alpha);
-static int bbr_gummy_swap(Avm2Context* ctx, Avm2DisplayObjectExt* ext, Mat* w);
-static void bbr_gummy_back(Avm2DisplayObjectExt* ext);
 
 '''
 
@@ -184,8 +177,9 @@ static void bbr_wide_find_face(Avm2Context* ctx, Avm2Object* ui, const Mat* worl
 
 // MOVED: objects at the stage's edge go as far out as the picture is wider. Their place itself is changed, once
 // each time the timeline or a script sets it: a place other than the one left here is a new one.
-extern int bbr_wide_right;
-static struct { const Avm2Object* obj; int32_t tx; } bbr_wide_moved[16];
+extern int bbr_wide_right, bbr_wide_hot_n;
+extern float bbr_wide_hot[8][4];   // buttons past the stage's right edge that can be clicked: x, y, x, y on the stage
+static struct { const Avm2Object* obj; int32_t tx; } bbr_wide_moved[32];
 static int bbr_wide_moved_n = 0;
 
 static int bbr_wide_is_moved(const Avm2Object* obj)
@@ -207,8 +201,8 @@ static void bbr_wide_shift(Avm2Context* ctx, const Avm2Object* c, Avm2DisplayObj
 	while (at < bbr_wide_moved_n && bbr_wide_moved[at].obj != c) at++;
 	if (at == bbr_wide_moved_n)
 	{
-		if (bbr_wide_moved_n < 16) bbr_wide_moved_n++;
-		else { at = next; next = (next + 1) % 16; }
+		if (bbr_wide_moved_n < 32) bbr_wide_moved_n++;
+		else { at = next; next = (next + 1) % 32; }
 		bbr_wide_moved[at].obj = c;
 		bbr_wide_moved[at].tx = ce->mtx_tx - 1;   // not where it is: moved below
 	}
@@ -217,6 +211,8 @@ static void bbr_wide_shift(Avm2Context* ctx, const Avm2Object* c, Avm2DisplayObj
 	bbr_wide_moved[at].tx = ce->mtx_tx;
 }
 
+static Avm2Object* bbr_wide_hud;   // the flight's hud and its place, in this picture
+static Mat bbr_wide_hud_at;
 static double bbr_wide_extra(Avm2Context* ctx)   // stage units the picture is wider on each side
 {
 	return (ctx->app->height * 16.0 / 9.0 - ctx->app->width) / 2.0;
@@ -271,8 +267,35 @@ static void bbr_wide_tutorial(Avm2Context* ctx, Avm2Object* in, const Mat* world
 	}
 }
 
+// Lets the mouse reach the shown children of `in` with these names, moved out to the right.
+static void bbr_wide_touch(Avm2Context* ctx, Avm2Object* in, const Mat* world, const char* const* names)
+{
+	const Avm2DisplayObjectExt* e = avm2_display_ext_of(ctx, in);
+	for (uint32_t i = 0; e != NULL && e->visible && i < e->render_len; i++)
+	{
+		Avm2Object* c = e->render_list[i];
+		const Avm2DisplayObjectExt* ce = c != NULL ? avm2_display_ext_of(ctx, c) : NULL;
+		if (ce == NULL || !ce->visible || ce->alpha_fixed8 == 0 || bbr_wide_hot_n >= 8) continue;
+		int k = 0;
+		while (names[k] != NULL && !bbr_wide_name_is(ce, names[k])) k++;
+		if (names[k] == NULL) continue;
+		Mat own = avm2_drawn_matrix(c, ce);
+		Mat w = mat_mul(world, &own);
+		Rect r = { 0, 0, 0, 0, 0 };
+		bounds_with_transform(ctx, c, &w, &r);
+		if (!r.valid) continue;
+		float* h = bbr_wide_hot[bbr_wide_hot_n++];
+		h[0] = (float) (r.xmin / 20.0); h[1] = (float) (r.ymin / 20.0);
+		h[2] = (float) (r.xmax / 20.0); h[3] = (float) (r.ymax / 20.0);
+	}
+}
+
 static void bbr_wide_edges(Avm2Context* ctx, Avm2Object* ui, const Mat* world)
 {
+	static const char* const boxes[] = { "distanceField", "timedDoorsField", "timer", "openTuto", "__id56_", NULL };   // __id56_: pause
+	static const char* const sound[] = { "musicMute", "sfxMute", NULL };
+	(void) bbr_wide_move(ctx, ui, world, sound, 1);
+	bbr_wide_touch(ctx, ui, world, sound);
 	static const char* const left[] = { "coolDown", "speedMeter", "pantsonfire_meter", "ptsField", NULL };
 	static const char* const right[] = { "beginGame", NULL };
 	const Avm2DisplayObjectExt* e = avm2_display_ext_of(ctx, ui);
@@ -284,7 +307,13 @@ static void bbr_wide_edges(Avm2Context* ctx, Avm2Object* ui, const Mat* world)
 		if (ce == NULL) continue;
 		Mat own = avm2_drawn_matrix(c, ce);
 		Mat w = mat_mul(world, &own);
-		if (bbr_wide_kind(c, "hud_symb2")) (void) bbr_wide_move(ctx, c, &w, left, -1);
+		if (bbr_wide_kind(c, "hud_symb2")) 
+		{
+			(void) bbr_wide_move(ctx, c, &w, left, -1);
+			(void) bbr_wide_move(ctx, c, &w, boxes, 1);
+			bbr_wide_hud = c;
+			bbr_wide_hud_at = w;
+		}
 		else if (ce->visible && bbr_wide_kind(c, "tutorial_gameplay23")) bbr_wide_tutorial(ctx, c, &w, -1);
 		else if (bbr_wide_kind(c, "s_shop12"))
 		{
@@ -312,6 +341,8 @@ static void bbr_wide_look(Avm2Context* ctx)
 	bbr_wide_parked_n = 0;
 	bbr_wide_face = NULL;
 	bbr_wide_right = 0;
+	bbr_wide_hot_n = 0;
+	bbr_wide_hud = NULL;
 	if (ctx->stage != NULL) bbr_wide_find(ctx, ctx->stage, &id, 0, &level, &ui, &ui_world);
 	if (ui != NULL) bbr_wide_edges(ctx, ui, &ui_world); else bbr_wide_moved_n = 0;
 	Avm2Object* held = level != NULL && ui != NULL ? bbr_wide_sort(ctx, ui, &ui_world, &hud, &hud_world) : NULL;
@@ -326,6 +357,8 @@ static void bbr_wide_look(Avm2Context* ctx)
 	{
 		if (hud != NULL) (void) bbr_wide_sort(ctx, hud, &hud_world, NULL, NULL);
 		bbr_wide_fly = 1;
+		static const char* const press[] = { "openTuto", "__id56_", NULL };   // not under a popup
+		if (bbr_wide_hud != NULL) bbr_wide_touch(ctx, bbr_wide_hud, &bbr_wide_hud_at, press);
 		snprintf(why, sizeof(why), "flying");
 	}
 	if (ui != NULL) bbr_wide_find_face(ctx, ui, &ui_world);
@@ -445,39 +478,6 @@ static int bbr_wide_shape(Avm2Context* ctx, Avm2Object* obj, const Avm2DisplayOb
 	return 1;
 }
 
-// The rocket tutorial's gummy is about to be drawn: in that tutorial only, the shop's head takes its place, at the
-// same size and centre. 1 = `ext` holds the shop's drawing until bbr_gummy_back.
-static Avm2DisplayObjectExt bbr_gummy_shop;   // only what resolve_shape_geom fills in is used
-static uint32_t bbr_gummy_was[2];
-static int bbr_gummy_swap(Avm2Context* ctx, Avm2DisplayObjectExt* ext, Mat* w)
-{
-	if (bbr_gummy_at == 0 || ext->shape_vert_offset + 1 != bbr_gummy_at) return 0;
-	int up = 0;
-	for (const Avm2Object* p = ext->parent; ; up++)
-	{
-		const Avm2DisplayObjectExt* pe = p != NULL && up < 6 ? avm2_display_ext_of(ctx, (Avm2Object*) p) : NULL;
-		if (pe == NULL) return 0;
-		if (bbr_wide_kind(p, "tutorial_rocketslam_symb_131")) break;
-		p = pe->parent;
-	}
-	if (bbr_gummy_shop.shape_vert_count == 0) resolve_shape_geom(&bbr_gummy_shop, BBR_GUMMY_SHOP);
-	if (bbr_gummy_shop.shape_vert_count == 0) return 0;
-	// 1444 is 0..39.55 x 0..34.05, 1774 is -23.25..22.3 x -18.85..20.35
-	const double k = 39.55 / 45.55;
-	const Mat fit = { k, 0, 0, k, (19.775 + 0.475 * k) * 20.0, (17.025 - 0.75 * k) * 20.0 };
-	*w = mat_mul(w, &fit);
-	bbr_gummy_was[0] = ext->shape_vert_offset;
-	bbr_gummy_was[1] = ext->shape_vert_count;
-	ext->shape_vert_offset = bbr_gummy_shop.shape_vert_offset;
-	ext->shape_vert_count = bbr_gummy_shop.shape_vert_count;
-	return 1;
-}
-static void bbr_gummy_back(Avm2DisplayObjectExt* ext)
-{
-	ext->shape_vert_offset = bbr_gummy_was[0];
-	ext->shape_vert_count = bbr_gummy_was[1];
-}
-
 '''
 
 def apply(rel, text):
@@ -509,8 +509,6 @@ def apply(rel, text):
     for test, call in (("ext->is_morph_shape && ext->shape_vert_count > 0", "avm2_render_morph"), ("ext->shape_vert_count > 0", "avm2_render_shape")):
         text = put(text, f"\telse if ({test})\n\t\t{call}(ctx, obj, &draw_world, alpha);\n",
                    f"\telse if ({test})\n\t{{\n\t\tMat bbr_w = draw_world;\n"
-                   + ("\t\tconst int bbr_g = bbr_gummy_swap(ctx, ext, &bbr_w);\n" if call == "avm2_render_shape" else "") +
-                   f"\t\tif (bbr_wide_shape(ctx, obj, ext, &bbr_w, alpha)) {call}(ctx, obj, &bbr_w, alpha);\n"
-                   + ("\t\tif (bbr_g) bbr_gummy_back(ext);\n" if call == "avm2_render_shape" else "") + "\t}\n")
+                   f"\t\tif (bbr_wide_shape(ctx, obj, ext, &bbr_w, alpha)) {call}(ctx, obj, &bbr_w, alpha);\n\t}}\n")
     walk = "static void avm2_render_walk(Avm2Context* ctx)\n{\n\trenderer_open_pass(context);\n"
     return put(text, walk, WALK + walk.replace("\trenderer_open_pass", "\tbbr_wide_before(ctx);\n\trenderer_open_pass"))

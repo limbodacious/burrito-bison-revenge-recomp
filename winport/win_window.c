@@ -20,7 +20,7 @@ extern int bbr_wide_on(void);
 extern float bbr_wide_aspect(void);
 extern int bbr_wide_width(int h);
 extern int bbr_wide_layout(const RECT* c, RECT* r);
-extern int bbr_wide_map(float x, float left, float w, float h, int stage_w, int stage_h, float* px, int in);
+extern int bbr_wide_map(float x, float left, float w, float h, int stage_w, int stage_h, float* px, float py, int in);
 
 static SDL_Window* win;
 static HWND parent, child;   // child: the picture
@@ -118,7 +118,7 @@ int win_window_to_stage(float x, float y, int stage_w, int stage_h, float* px, f
 	*py = (y - (float) r.top) * (float) stage_h / (float) (r.bottom - r.top);
 	const int in = x >= (float) r.left && x < (float) r.right && y >= (float) r.top && y < (float) r.bottom;
 	if (!bbr_wide_on()) return in;
-	return bbr_wide_map(x, (float) r.left, (float) (r.right - r.left), (float) (r.bottom - r.top), stage_w, stage_h, px, in);
+	return bbr_wide_map(x, (float) r.left, (float) (r.right - r.left), (float) (r.bottom - r.top), stage_w, stage_h, px, *py, in);
 }
 
 static int is_full(void) { return (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0; }
