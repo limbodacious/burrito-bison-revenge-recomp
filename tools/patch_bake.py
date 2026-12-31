@@ -19,6 +19,11 @@ whether it is 0; 1 = an ordinary picture)."""
 
 FILES = ["avm2_bitmap.c"]
 TAG = "BBR-BAKE"
+LAYER = "RecompiledABC/abc95_methods.c"   # ScrollingLayer
+
+def doubled(text):
+    """BBR-LAP rewrites every line of LAYER that has TAG. Both in it: an older version laid the overlap in twice."""
+    return TAG in text and "BBR-LAP" in text
 
 NEW_BITMAP = "\t// 14: ConstructProp mn[21] flash.display::BitmapData, args=4\n"
 KEEP_BITMAP = "\t// 16: SetLocal r3\n\tloc[3] = stk[--sp];\n\t// 17: FindPropStrict mn[24] flash.geom::Matrix\n"
@@ -72,18 +77,17 @@ def apply_game(patch):
     # ScrollingLayer.onParallaxChange lays the pieces edge to edge, which shows as a thin light line when they
     # are drawn from their shapes. One unit of overlap, as the game's own scroll() does (width - 1).
     lap = "\tif (bbr_bake_live()) stk[sp - 1] = avm2_number(avm2_to_number_fast(act->ctx, stk[sp - 1]) - 1.0);   // " + TAG + "\n"
-    patch("RecompiledABC/abc95_methods.c", [
+    patch(LAYER, [
         ("\t// 86: Add\n", "\textern int bbr_bake_live(void);\n" + lap + "\t// 86: Add\n"),
         ("\t// 214: Add\n", lap + "\t// 214: Add\n"),
-    ], TAG)
+    ], TAG, later=["BBR-LAP"])   # which rewrites both lines, tag and all
     # The ground's paints end raggedly, up to 1.5 units short of the piece's own end: one unit of overlap left gaps
     # in it at every join. It gets 4, about what the artists gave its first two pieces (3.8). The game's own scroll()
     # moves the left piece once the right one ends at 820; the narrowest ground (860) then starts at -40, and
     # widescreen shows from -67: there it waits until 790 (787 is the last that is seen).
     laid = lap.split("   //")[0]
     more = laid.replace("- 1.0", "- bbr_bake_lap(act->ctx, loc[0])") + "   // BBR-LAP\n"
-    F = "RecompiledABC/abc95_methods.c"
-    patch(F, [
+    patch(LAYER, [
         ("\textern int bbr_bake_live(void);\n" + lap + "\t// 86: Add\n",
          "\textern int bbr_bake_live(void);\n\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n" + more + "\t// 86: Add\n"),
         (lap + "\t// 214: Add\n", more + "\t// 214: Add\n"),
@@ -95,7 +99,7 @@ def apply_game(patch):
     ], "BBR-LAP")
     # Every layer needs the overlap: each end fades over two screen pixels, and with one unit the sky came through
     # (little blue bars in the clouds). Waiting until 790 stays the ground's alone.
-    patch(F, [
+    patch(LAYER, [
         ("\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(bbr_wide_on() && bbr_bake_lap(act->ctx, loc[0]) > 1.0 ? 70 : 100);\n",
          "\textern int bbr_bake_ground(Avm2Context*, Avm2Value);   // BBR-GROUND\n\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(bbr_wide_on() && bbr_bake_ground(act->ctx, loc[0]) ? 70 : 100);\n"),
         ("\t// 71: PushInt 1\n", "\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n\t// 71: PushInt 1\n"),

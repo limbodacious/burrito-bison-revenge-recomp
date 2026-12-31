@@ -1,4 +1,4 @@
-"""Fixes applied to an unpacked game bundle before building. Safe to run twice.
+"""Fixes applied to an unpacked game bundle before building. Safe to run again (tools/test_patch_twice.py).
 usage: python -I patch_game.py BUNDLE_DIR [--silent]
   always:   ContextMenu.builtInItems exists (Main() reads it and stopped there)
   --silent: SoundManager.createSoundObj returns null (until the sound SWF is built in)
@@ -6,12 +6,20 @@ usage: python -I patch_game.py BUNDLE_DIR [--silent]
 Prints the changed files and sets their old .o aside so build.py remakes them."""
 import sys, pathlib
 B = pathlib.Path(sys.argv[1]).resolve(); silent = "--silent" in sys.argv
-def patch(rel, pairs, tag):
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import patch_shop, patch_bake   # -I leaves it off the path
+if patch_bake.doubled((B / patch_bake.LAYER).read_text(encoding="utf-8")):   # before anything is written
+    sys.exit(f"ERROR {B / patch_bake.LAYER}: patched twice by an older tools/patch_game.py (the overlap is in it two times). "
+             "It needs a fresh conversion of the game; nothing was changed.")
+DONE = {}   # file: the tags of its steps so far
+def patch(rel, pairs, tag, later=()):   # later: tags of the steps that take this one's tag out again
     f = B / rel; s = f.read_text(encoding="utf-8")
-    if tag in s: print("already patched:", rel); return
+    DONE.setdefault(rel, []).append((tag, *later))
+    if any(t in s for t in DONE[rel][-1]): print("already patched:", rel); return
     for old, new in pairs:
         assert s.count(old) == 1, (rel, s.count(old), old[:60])
         s = s.replace(old, new)
+    for tags in DONE[rel]:   # a step whose tag is gone would be done again by the next run
+        assert any(t in s for t in tags), f"{rel}: {tag} leaves no {tags[0]} in it, name it in that step's 'later'"
     f.write_text(s, encoding="utf-8", newline="\n")
     o = B / "out/obj" / (f.stem + ".o")
     if o.exists(): o.replace(o.with_suffix(".o.before-patch"))
@@ -69,7 +77,6 @@ patch(L + "tess.c", [
     ("\ttess->mesh = NULL;\n\n\ttess->status = TESS_STATUS_OK;\n", "\ttess->mesh = NULL;\n\ttess->rec = NULL;\n\ttess->recLen = tess->recCap = 0;\n\n\ttess->status = TESS_STATUS_OK;\n"),
     ("\tdeleteBucketAlloc( tess->regionPool );\n", "\tfree( tess->rec );\n\tdeleteBucketAlloc( tess->regionPool );\n"),
     (G, inc.strip("\n") + "\n\n" + G)], "BBR-TESSCACHE")
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import patch_shop   # -I leaves it off the path
 for rel in patch_shop.FILES:   # no GET MORE MONEY in the shop, share buttons keep their colour
     f = B / rel; s = f.read_text(encoding="utf-8")
     t = patch_shop.apply(rel, s)
@@ -192,7 +199,7 @@ patch(F68, [('#include <avm2/avm2_globals.h>\n', '#include <avm2/avm2_globals.h>
     once(73), once(77), once(89), done(75), done(76), done(90),
     (GO % 73, "\tbbr_start_go();\n" + GO % 73), (GO % 77, "\tbbr_start_go();\n" + GO % 77),   # 77 goes to 73 for survival, and returns before
     ('\t// 37: PushString str[307] "transitionSwitch"\n', '\tbbr_start_go();\n\t// 37: PushString str[307] "transitionSwitch"\n')], "BBR-ONCE")
-import patch_bake; patch_bake.apply_game(patch)   # sharp_art (BBR_ART): sharper moving pictures
+patch_bake.apply_game(patch)   # sharp_art (BBR_ART): sharper moving pictures
 if silent:
     H ="\tavm2_setup_locals(loc, 6, act, 28);\n"
     patch("RecompiledABC/abc12_methods.c", [(H, H + "\treturn avm2_null(); // BBR-SILENT\n")], "BBR-SILENT")
