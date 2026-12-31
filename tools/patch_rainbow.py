@@ -12,6 +12,18 @@ static void bbr_rib_even(double p[][2], int lo, int hi, int i, double* x, double
 	for (int j = -k; j <= k; j++) { *x += p[i + j][0]; *y += p[i + j][1]; }
 	*x /= 2 * k + 1; *y /= 2 * k + 1;
 }
+// How far past place i the blocks on both sides must reach for their outer edges to meet there, in twips.
+static double bbr_rib_meet(double p[][2], int lo, int hi, int i)
+{
+	double x0, y0, x1, y1, x2, y2;
+	if (i <= lo || i >= hi) return 0.0;
+	bbr_rib_even(p, lo, hi, i - 1, &x0, &y0);
+	bbr_rib_even(p, lo, hi, i, &x1, &y1);
+	bbr_rib_even(p, lo, hi, i + 1, &x2, &y2);
+	const double ax = x1 - x0, ay = y1 - y0, bx = x2 - x1, by = y2 - y1;
+	const double turn = fabs(atan2(ax * by - ay * bx, ax * bx + ay * by));
+	return fmin(899.0 * tan(fmin(turn, 1.5) / 2.0), 400.0);
+}
 static void bbr_ribbon(Avm2Context* ctx, const Avm2Object* obj, const Avm2DisplayObjectExt* ext, Mat* w)
 {
 	static int on = -1;
@@ -54,20 +66,12 @@ static void bbr_ribbon(Avm2Context* ctx, const Avm2Object* obj, const Avm2Displa
 	if (len < 1.0) return;
 	dx /= len; dy /= len;
 	if (me == hi) { x0 = x1; y0 = y1; len = 210.0; }   // as far in front of its place as the shape reaches
-	else if (me + 1 < hi)
+	else
 	{
-		double x2, y2, more = 30.0;   // under the next one, up to where the two outer edges meet
-		bbr_rib_even(p, lo, hi, me + 2, &x2, &y2);
-		const double ex = x2 - x1, ey = y2 - y1, el = sqrt(ex * ex + ey * ey);
-		if (el >= 1.0)
-		{
-			const double turn = fabs(atan2(dx * ey - dy * ex, dx * ex + dy * ey));
-			const double meet = 899.0 * tan(fmin(turn, 1.5) / 2.0);
-			if (meet > more) more = meet;
-		}
-		len += more < 400.0 ? more : 400.0;
+		len += 30.0 + bbr_rib_meet(p, lo, hi, me + 1);   // 30: under the next one, so no seam shows
+		const double back = bbr_rib_meet(p, lo, hi, me);
+		x0 -= back * dx; y0 -= back * dy; len += back;
 	}
-	else len += 30.0;
 	if (me == lo) { x0 -= 690.0 * dx; y0 -= 690.0 * dy; len += 690.0; }   // the end stays as long as it was
 	// the shape is -690..210 long and -899..377 high, in twips
 	const double k = len / 900.0;
