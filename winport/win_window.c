@@ -35,6 +35,9 @@ static int layout(RECT* r)
 {
 	RECT c;
 	if (IsIconic(parent) || !GetClientRect(parent, &c)) return 0;
+	const char* paint = getenv("BBR_PAINT_FOR");   // the build paints the start pictures in a window that is not shown
+	long pw = 0, ph = 0;
+	if (paint != NULL && sscanf(paint, "%5ldx%5ld", &pw, &ph) == 2 && pw >= 480 && ph >= 320) SetRect(&c, 0, 0, pw, ph);
 	if (bbr_wide_on()) return bbr_wide_layout(&c, r);
 	const int k = SDL_min(c.right / 3, c.bottom / 2);
 	if (k < 1) return 0;

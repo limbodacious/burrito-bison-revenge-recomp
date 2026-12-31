@@ -180,6 +180,9 @@ if MODE != "runtime":
     for dll in (SDL/"bin/SDL3.dll", WG/"lib/wgpu_native.dll"):   # without their debugging names, 5 MB smaller
         subprocess.run([str(LLVM/"bin/llvm-strip.exe"), "-o", str(app/dll.name), str(dll)], env=ENV, check=True)
     import make_settings; print("settings.ini:", make_settings.make(app))   # there before the first start
+    import paint_start
+    if not paint_start.fresh():
+        print("Painting the game's pictures ahead, so its first start is fast...", flush=True); paint_start.make()
     if (ROOT/"build/from-swf").exists():
         from from_swf import tidy; tidy()
     if (ROOT/"tools/handover.py").exists(): print("Not for the owner yet: python -I tools/handover.py ready")

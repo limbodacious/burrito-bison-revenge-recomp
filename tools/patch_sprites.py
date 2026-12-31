@@ -80,7 +80,7 @@ typedef struct SprJob { struct SprJob* next; SprRec r; int saved; u32 px[]; } Sp
 enum { SPR_DYNAMIC, SPR_LAYER, SPR_MASK, SPR_BLEND, SPR_COLOUR, SPR_KIND, SPR_BIG, SPR_NEW, SPR_FAST, SPR_FULL, SPR_WHY };
 static struct
 {
-	int on, log, pages;
+	int on, log, pages, bake;   // bake: BBR_PAINT, see spr_bake
 	WGPURenderPipeline pipe[2];   // [1]: inside a mask
 	WGPUTexture tex[SPR_PAGES];
 	WGPUBindGroup bg[SPR_PAGES];
@@ -471,7 +471,16 @@ static int spr_is_known(uint64_t id, int add)
 static void spr_save(const SprRec* r, const u32* px, int index)
 {
 	const size_t bytes = (size_t) r->w * (size_t) r->h * 4;
-	if (g_spr.file != 1 || g_spr.job_bytes + bytes > (g_spr.pages < SPR_PAGES ? 16u : 64u) << 20) return;
+	const size_t most = (g_spr.pages < SPR_PAGES ? 16u : 64u) << 20;
+	if (g_spr.file != 1) return;
+	for (int full = g_spr.bake; full; )   // every picture counts then: the writer may catch up
+	{
+		SDL_LockMutex(g_spr.lock);
+		full = g_spr.job_bytes + bytes > most && g_spr.job_bytes != 0;
+		SDL_UnlockMutex(g_spr.lock);
+		if (full) SDL_Delay(2);
+	}
+	if (g_spr.job_bytes + bytes > most) return;
 	SprJob* j = (SprJob*) malloc(sizeof(SprJob) + bytes);
 	if (j == NULL) return;
 	j->next = NULL;
@@ -488,7 +497,7 @@ static void spr_save(const SprRec* r, const u32* px, int index)
 	SDL_UnlockMutex(g_spr.lock);
 }
 
-// sprites-start.bin beside the program is what a new player's file starts as: everything a long play has painted.
+// sprites-start.bin beside the program is what a new player's file starts as. The build makes it (spr_bake).
 static void spr_seed(const char* path)
 {
 	char from[1024];
@@ -837,7 +846,7 @@ static int spr_raster(WebGPURenderContext* ctx, SprShape* sh, u32 m, SprRec* rec
 	it.phase[0] = rec->phase[0]; it.phase[1] = rec->phase[1];
 	it.part = rec->part; it.cut = rec->cut;
 	memcpy(it.k, rec->k, sizeof(it.k));
-	const int made = spr_store(ctx, sh, it, px);
+	const int made = g_spr.bake ? 0 : spr_store(ctx, sh, it, px);
 	sh->painted = hqs_clock;
 	g_spr.spent += W * H;
 	g_spr.painted++;
@@ -1524,6 +1533,120 @@ static void spr_say(void)
 	memset(g_spr.old, 0, sizeof(g_spr.old));
 }
 
+// BBR_PAINT=<list>: paints every shape in the list at this size of the stage, into the file, and ends the program. This is
+// how the build makes sprites-start.bin from the player's own game (tools/paint_start.py). The list, winport/pictures.txt,
+// holds only numbers, for a stage 1080 px high: which shape, how large. S: a whole shape or one paint of it; C: only what
+// shows of it; T: a shape larger than a page, in tiles; K: links between shapes that belong together.
+static int spr_bake_tiles(WebGPURenderContext* ctx, SprShape* sh, const SprEl* e, const double area[4])
+{
+	const double* kd = e->kd;
+	const double k[7] = { kd[0], 0.0, 0.0, 0.0, kd[4], 0.0, kd[6] };
+	double q[7];
+	int go[2], from[2], to[2], over = 0, parts = 1, made = 0;
+	memcpy(q, k, sizeof(q));
+	for (int c = 0; c < 2; c++)
+	{
+		from[c] = (int) floor(area[c] / SPR_TILE); to[c] = (int) ceil(area[2 + c] / SPR_TILE) - 1;
+		if (from[c] < -499 || to[c] > 499) return 0;
+		const int s = (int) lqs_rhe(-lqs_stage_o[c]);
+		go[c] = s >> 2;
+		q[2 + 3 * c] = -go[c];
+		hqs_frame[c] = go[c]; hqs_phase[c] = s & 3;
+		spr_only[c] = 4 * (from[c] * SPR_TILE - 2 - go[c]) - 16;
+		spr_only[2 + c] = 4 * ((to[c] + 1) * SPR_TILE + 2 - go[c]) + 16;
+	}
+	hqs_sub_n = hqs_row_n = 0;
+	lqs_curves_none();
+	spr_only_on = 1;
+	const u32 m = spr_scan(ctx, e->offset, e->n, q, e->scale, 0, 0, go[0], go[1], &over, &parts);
+	spr_only_on = 0;
+	if (m == 0) return 0;
+	sh->known = 1; sh->over = over; sh->parts = parts;
+	memcpy(spr_k[0], k, 6 * sizeof(double));
+	spr_resolved = 0;
+	for (int y = from[1]; y <= to[1]; y++)
+		for (int x = from[0]; x <= to[0]; x++)
+		{
+			const int clip[4] = { x * SPR_TILE - 2, y * SPR_TILE - 2, (x + 1) * SPR_TILE + 2, (y + 1) * SPR_TILE + 2 };
+			SprRec rec;
+			memset(&rec, 0, sizeof(rec));
+			memcpy(rec.k, k, sizeof(k));
+			rec.k[7] = e->scale;
+			rec.phase[0] = rec.phase[1] = -1;
+			rec.part = SPR_TILE_PART + 1000 * (y + 500) + x + 500;
+			made += spr_raster(ctx, sh, m, &rec, clip) >= 0;
+		}
+	return made;
+}
+
+static void spr_bake(WebGPURenderContext* ctx, const char* list)
+{
+	static char line[1 << 14];
+	int lines = 0, made = 0;
+	unsigned long long sum = 0;
+	FILE* f = g_spr.file == 1 ? fopen(list, "r") : NULL;
+	const double z = ctx->height / 1080.0;
+#if HQM
+	hqm_now = NULL;
+#endif
+	if (f == NULL || fgets(line, sizeof(line), f) == NULL || sscanf(line, "pictures %llx", &sum) != 1 || sum != g_spr.sum)
+	{
+		fprintf(stderr, "paint: %s\n", f == NULL ? "a file cannot be opened" : "the list is for other game data");
+		fflush(stderr);
+		_Exit(3);
+	}
+	while (fgets(line, sizeof(line), f) != NULL)
+	{
+		char* p = line + 1;
+		const char kind = line[0];
+		if (kind == 'K')
+		{
+			uint64_t id[SPR_SET];
+			int n = 0;
+			for (char* q; n < SPR_SET && (id[n] = strtoull(p, &q, 16)) != 0; p = q) n++;
+			SprRec r;
+			memset(&r, 0, sizeof(r));
+			r.kind = 2; r.w = 2 * n; r.h = 1;
+			if (n != 0) spr_save(&r, (const u32*) id, 0);
+			continue;
+		}
+		if (kind != 'S' && kind != 'C' && kind != 'T') continue;
+		lines++;
+		SDL_LockMutex(g_spr.lock);
+		const int full = g_spr.end > (140ll << 20);   // a very large screen: room is left for what a play adds
+		SDL_UnlockMutex(g_spr.lock);
+		if (full) continue;
+		SprEl e;
+		memset(&e, 0, sizeof(e));
+		double area[4] = {0};
+		const uint64_t a = strtoull(p, &p, 10), b = strtoull(p, &p, 10);
+		const int part = (int) strtol(p, &p, 10);
+		for (int c = 0; c < 7; c++) e.kd[c] = strtod(p, &p) * z;
+		e.scale = strtod(p, &p) * z;
+		if (kind != 'S') for (int c = 0; c < 4; c++) area[c] = strtod(p, &p) * z;
+		e.offset = (size_t) a; e.n = (size_t) (b & 0xFFFFFFFFu);   // above: what tells a changed shape from its older painting
+		e.times = 1.0f;
+		if (a + e.n > ctx->shape_data_size / 16 || (e.sh = spr_shape(a, b)) == NULL || e.sh->bad || e.sh->plain) continue;
+		for (int c = 0; c < 2; c++)
+		{
+			const int q = (int) lqs_rhe(4.0 * e.kd[2 + 3 * c] - lqs_stage_o[c]);
+			e.frame[c] = q >> 2; e.phase[c] = q & 3;
+			e.kd[2 + 3 * c] -= e.frame[c];
+		}
+		if (!spr_box(ctx, &e)) continue;
+		const int big = e.box[2] - e.box[0] > SPR_PAGE - 8 || e.box[3] - e.box[1] > SPR_HIGH - 8;
+		const int clip[4] = { (int) floor(area[0]) - e.frame[0], (int) floor(area[1]) - e.frame[1],
+		                      (int) ceil(area[2]) - e.frame[0], (int) ceil(area[3]) - e.frame[1] };
+		if (kind == 'T' && big) made += spr_bake_tiles(ctx, e.sh, &e, area) > 0;
+		else made += spr_paint(ctx, e.sh, &e, 1, part, 1.0, kind == 'C' && big ? clip : NULL) >= 0;
+	}
+	fclose(f);
+	spr_close();   // what waits is written
+	fprintf(stderr, "paint: %d of %d for %d x %d\n", made, lines, (int) ctx->width, (int) ctx->height);
+	fflush(stderr);
+	_Exit(0);
+}
+
 // A new size of the stage (the start, too): what the file has for it goes into the pool, up to 3/4 of that. If it has
 // nothing for this size, the shapes it has for another are painted. 3 s at most (black or the loading bar is on the
 // screen), 0.3 s once the game runs.
@@ -1534,6 +1657,8 @@ static void spr_ahead(WebGPURenderContext* ctx)
 	size_t px = 0;
 	int any = 0;
 	g_spr.stage[0] = (int) ctx->width; g_spr.stage[1] = (int) ctx->height;
+	const char* list = getenv("BBR_PAINT");
+	if (list != NULL && list[0] != 0) { g_spr.bake = 1; spr_bake(ctx, list); }
 	if (g_spr.file != 1) return;
 	const int n = g_spr.saved_n;
 	for (int pass = 0; pass < 2 && !(pass == 1 && any); pass++)

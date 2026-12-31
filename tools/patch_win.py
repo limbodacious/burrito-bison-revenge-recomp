@@ -115,7 +115,7 @@ steps = [
  (poll, "\textern int win_poll(SWFAppContext* app);\n\treturn win_poll(app_context);\n"),
  ("\tif (!SDL_Init(SDL_INIT_VIDEO))\n", "\tSDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, \"1\");   // the click that brings the window back counts in the game too\n\tif (!SDL_Init(SDL_INIT_VIDEO))\n"),
  ('SDL_CreateWindow("TestSWFRecompiled", ctx->width, ctx->height,\n\t                               SDL_WINDOW_RESIZABLE)',
-  'SDL_CreateWindow("Burrito Bison Revenge", ctx->width, ctx->height, 0)'),
+  'SDL_CreateWindow("Burrito Bison Revenge", ctx->width, ctx->height, getenv("BBR_PAINT") ? SDL_WINDOW_HIDDEN : 0)'),
  ("\t\tctx->surface_view = wgpuTextureCreateView(surf_tex.texture, NULL);\n", "\t\twin_gl_begin(ctx, &surf_tex);\n\t\tctx->surface_view = wgpuTextureCreateView(surf_tex.texture, NULL);\n"),
  ("\twgpuSurfaceConfigure(ctx->surface, &surf_config);\n", "\tif (g_win_gl) surf_config.usage = WGPUTextureUsage_RenderAttachment;\n\twgpuSurfaceConfigure(ctx->surface, &surf_config);\n\tg_win_surf = surf_config;\n"),
  ('\t\t\tfprintf(stderr, "Failed to get surface texture\\n");\n\t\t\treturn;\n', "\t\t\twin_surface_again(ctx, &surf_tex);\n"),

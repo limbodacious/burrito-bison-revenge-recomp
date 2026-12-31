@@ -34,7 +34,7 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 2. In your Downloads folder, right-click the zip and click **Extract All**. A short path such as `C:\games` works best.
 3. In the extracted folder, drag your `bbr_k.swf` file onto **Build.bat**.
 4. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. If it asks **Do you want to run this file?**, click **Run**.
-5. Wait. The build uses your Python and Node if you have them and downloads what is missing, and can take over half an hour on a slow PC. When it finishes it removes everything it only needed for building, which leaves a game of about 130 MB.
+5. Wait. The build uses your Python and Node if you have them and downloads what is missing, and can take over half an hour on a slow PC. Near the end it draws the game's pictures ahead of time from your file, for your screen sizes, so the first start is quick. When it finishes it removes everything it only needed for building, which leaves a game of about 180 MB. The first start copies those pictures into `save`, about 100 MB more.
 6. When you see **Done**, a folder opens. Double-click **BurritoBisonRevenge.exe**.
 
 Keep the two `.dll` files next to the program. Do not share the built folder: the program contains the game.
