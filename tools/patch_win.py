@@ -171,7 +171,7 @@ static void win_gpu_name(WGPUAdapter a)
 {
 	WGPUAdapterInfo i = {0};
 	wgpuAdapterGetInfo(a, &i);
-	g_win_gl = i.backendType == WGPUBackendType_OpenGL;
+	g_win_gl = i.backendType == WGPUBackendType_OpenGL; { extern void win_window_gl(void); if (g_win_gl) win_window_gl(); }
 	g_win_vulkan = i.backendType == WGPUBackendType_Vulkan;
 	fprintf(stderr, "graphics: %.*s, %s\\n", (int) i.device.length, i.device.data ? i.device.data : "", i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : i.backendType == WGPUBackendType_D3D12 ? "DirectX 12" : g_win_gl ? "OpenGL" : "other");
 	wgpuAdapterInfoFreeMembers(i);

@@ -49,7 +49,9 @@ static int layout(RECT* r)
 // Windows, straight from its own buffers. Suspected of the flicker of 2026-12-30, not proven. So the window of the
 // picture starts one row lower; the picture keeps its size and place, only its top row is not seen (OpenGL puts it in
 // from the bottom left). BBR_GL_COVER=1: the whole screen.
-static int use_gl(void) { const char* e = getenv("BBR_GPU"); return e != NULL && !strcmp(e, "gl"); }
+// With renderer = auto the choice falls on OpenGL after the window is made (tools/patch_freezefix.py): g_win_gl says so then.
+extern int g_win_gl;
+static int use_gl(void) { const char* e = getenv("BBR_GPU"); return g_win_gl || (e != NULL && !strcmp(e, "gl")); }
 static void place(void)
 {
 	RECT c;
@@ -59,6 +61,7 @@ static void place(void)
 	MoveWindow(child, view.left, view.top + cut, view.right - view.left, view.bottom - view.top - cut, FALSE);
 }
 
+static int first = 1;   // the picture's window has not been painted black yet
 // black all around the picture (the child is clipped out of it)
 void win_window_paint(void)
 {
@@ -78,7 +81,6 @@ void win_window_paint(void)
 	ReleaseDC(parent, dc);
 	// the picture has no background of its own: until its first frame it showed what was on the screen
 	// before, a white line where the narrower window's edge had been
-	static int first = 1;
 	if (!first || (dc = GetDC(child)) == NULL) return;
 	first = 0;
 	if (GetClientRect(child, &c)) FillRect(dc, &c, (HBRUSH) black);
@@ -249,6 +251,17 @@ int win_window_event(const SDL_Event* e)
 		}
 	}
 	return 0;
+}
+
+// The graphics turned out to be OpenGL: what win_window_init does for it when it is asked for by name, before the first picture.
+void win_window_gl(void)
+{
+	RECT r;
+	if (child == NULL || !layout(&r)) return;
+	view = r;
+	place();
+	first = 1;
+	win_window_paint();
 }
 
 // Sets the window up as it was last left. Returns the window the game is to be drawn into.
