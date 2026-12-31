@@ -20,7 +20,9 @@ echo Downloading a private copy of Python, nothing is installed...
 "%SystemRoot%\System32\certutil.exe" -hashfile pytool\python.zip SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5" >nul || goto :nopython
 "%SystemRoot%\System32\tar.exe" -xf pytool\python.zip -C pytool || goto :nopython
 :build
-if exist build\game (
+set "MADE="
+if exist build\game if not exist build\converting set "MADE=1"
+if defined MADE (
   %PY% -I tools\build_win.py all || goto :stop
 ) else (
   %PY% -I tools\from_swf.py "%SWF%" || goto :stop

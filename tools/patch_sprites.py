@@ -94,6 +94,7 @@ static struct
 	int file, quit, stage[2], size[2], ahead; u32 size_at;   // file: 0 not opened yet, 1 open, -1 none. stage: read ahead for it; size: now
 	uint64_t sum;
 	SDL_IOStream* io; SDL_Mutex* lock; SDL_Condition* more; SDL_Thread* thread;
+	SDL_Mutex* disk;   // for io and end
 	SprSaved* saved; int saved_n; size_t saved_cap; int heads[4096];
 	SprJob *job, **job_end; size_t job_bytes; Sint64 end;
 } g_spr = { -1 };
@@ -428,16 +429,21 @@ static int SDLCALL spr_writer(void* unused)
 		j->r.bytes = (u32) (m * 4);
 		j->r.check = (u32) (spr_mix(7, o, m * 4) >> 32);
 		j->r.head = spr_head(&j->r);
-		SDL_LockMutex(g_spr.lock);
+		// The disk has its own lock: the game looks pictures up under the other one, and must not wait for a slow write.
+		Sint64 at = 0;
+		SDL_LockMutex(g_spr.disk);
 		if (m != 0 && g_spr.io != NULL && g_spr.end + (Sint64) (sizeof(SprRec) + m * 4) < SPR_FILE_MAX)
 		{
 			if (SDL_SeekIO(g_spr.io, g_spr.end, SDL_IO_SEEK_SET) == g_spr.end && SDL_WriteIO(g_spr.io, &j->r, sizeof(SprRec)) == sizeof(SprRec)
 			    && SDL_WriteIO(g_spr.io, o, m * 4) == m * 4)
 			{
-				if (j->saved >= 0) { g_spr.saved[j->saved].r = j->r; g_spr.saved[j->saved].at = g_spr.end + (Sint64) sizeof(SprRec); }
+				at = g_spr.end + (Sint64) sizeof(SprRec);
 				g_spr.end += (Sint64) (sizeof(SprRec) + m * 4);
 			}
 		}
+		SDL_UnlockMutex(g_spr.disk);
+		SDL_LockMutex(g_spr.lock);
+		if (at != 0 && j->saved >= 0) { g_spr.saved[j->saved].r = j->r; g_spr.saved[j->saved].at = at; }
 		g_spr.job_bytes -= n * 4;
 		free(o);
 		free(j);
@@ -570,9 +576,10 @@ static void spr_open(const WebGPURenderContext* ctx)
 			g_spr.end = at + (Sint64) r.bytes;
 		}
 	if (g_spr.lock == NULL) g_spr.lock = SDL_CreateMutex();
+	if (g_spr.disk == NULL) g_spr.disk = SDL_CreateMutex();
 	if (g_spr.more == NULL) g_spr.more = SDL_CreateCondition();
 	g_spr.job = NULL; g_spr.job_end = &g_spr.job; g_spr.job_bytes = 0; g_spr.quit = 0;
-	g_spr.thread = g_spr.lock != NULL && g_spr.more != NULL ? SDL_CreateThread(spr_writer, "sprites", NULL) : NULL;
+	g_spr.thread = g_spr.lock != NULL && g_spr.disk != NULL && g_spr.more != NULL ? SDL_CreateThread(spr_writer, "sprites", NULL) : NULL;
 	if (g_spr.thread == NULL) { SDL_CloseIO(g_spr.io); g_spr.io = NULL; return; }
 	g_spr.file = 1;
 }
@@ -599,17 +606,19 @@ static int spr_load(WebGPURenderContext* ctx, SprShape* sh, int i)
 	static u32 *o = NULL, *px = NULL; static size_t o_cap = 0, px_cap = 0;
 	SDL_LockMutex(g_spr.lock);
 	const SprSaved s = g_spr.saved[i];
+	SDL_UnlockMutex(g_spr.lock);
 	const size_t n = (size_t) s.r.w * (size_t) s.r.h, m = s.r.bytes / 4;
 	u32* q = s.at > 0 ? (u32*) hqs_grow(o, &o_cap, m, 4) : NULL;
 	int ok = q != NULL;
 	if (ok)
 	{
 		o = q;
+		SDL_LockMutex(g_spr.disk);
 		ok = SDL_SeekIO(g_spr.io, s.at, SDL_IO_SEEK_SET) == s.at && SDL_ReadIO(g_spr.io, o, s.r.bytes) == s.r.bytes
 		     && (u32) (spr_mix(7, o, s.r.bytes) >> 32) == s.r.check;
-		if (!ok) g_spr.saved[i].at = -1;
+		SDL_UnlockMutex(g_spr.disk);
+		if (!ok) { SDL_LockMutex(g_spr.lock); g_spr.saved[i].at = -1; SDL_UnlockMutex(g_spr.lock); }
 	}
-	SDL_UnlockMutex(g_spr.lock);
 	if (!ok) return -1;
 	q = (u32*) hqs_grow(px, &px_cap, n, 4);
 	if (q == NULL) return -1;

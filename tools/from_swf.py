@@ -7,7 +7,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -90,6 +89,11 @@ def run(script, *args):
 
 def prepare(files):
     deps.local(BUILD).mkdir(exist_ok=True)
+    mark = BUILD / "converting"   # there only while this runs: a stopped build leaves it, and the next one starts over
+    if mark.exists():
+        for d in (GAME, MOVIES, TABLES):
+            if d.exists():
+                shutil.rmtree(deps.local(d))
     for d in (GAME, MOVIES, TABLES):
         if deps.local(d).exists():
             raise ValueError(f"{d.name} already exists. Use tools/build_win.py all for an existing "
@@ -106,10 +110,14 @@ def prepare(files):
         took[name] = time.time() - start
 
     # The downloads and the three conversions run side by side: the conversions need only the converter.
-    with tempfile.TemporaryDirectory(dir=BUILD) as tmp, ThreadPoolExecutor(5) as pool:
-        stage = Path(tmp)
-        game, extra, tables = (stage / d.name for d in (GAME, MOVIES, TABLES))
-        extra.mkdir()
+    # What does not need the converted game is compiled meanwhile.
+    mark.touch()
+    (BUILD / "from-swf").touch()   # made by a player's build, so build_win.py tidies it at the end
+    with ThreadPoolExecutor(6) as pool:
+        game, extra, tables = GAME, MOVIES, TABLES
+        for d in (game, extra, tables):
+            d.mkdir()
+        (game / "game.swf").write_bytes(files["game"])
         loads = [pool.submit(timed, "compiler and libraries", deps.get_tools),
                  pool.submit(timed, "runtime source", deps.get_runtime, game)]
         timed("converter", deps.get_converter)
@@ -121,16 +129,20 @@ def prepare(files):
                 convert(extra / f"{name}.swf", extra / name, *args)
 
         def big():
-            game.mkdir(exist_ok=True)
-            (game / "game.swf").write_bytes(files["game"])
             convert(game / "game.swf", game, "--tables", tables)   # its three giant tables go straight to small files
-        for job in loads + [pool.submit(timed, "converting the game", big), pool.submit(timed, "converting sounds and intro", small)]:
+        parts = [pool.submit(timed, "converting the game", big), pool.submit(timed, "converting sounds and intro", small)]
+
+        def early():
+            for job in loads:
+                job.result()
+            run("build_win.py", "early")
+            parts[1].result()
+            run("build_win.py", "early", "--movies")
+        for job in loads + parts + [pool.submit(timed, "compiling meanwhile", early)]:
             job.result()
         timed("game changes", run, "patch_game.py", game)
-        for d in (game, extra, tables):
-            d.rename(BUILD / d.name)
     print("Took, side by side: " + ", ".join(f"{name} {s:.0f} s" for name, s in took.items()), flush=True)
-    (BUILD / "from-swf").touch()   # made by a player's build, so build_win.py tidies it at the end
+    mark.unlink()
 
 
 def tidy():

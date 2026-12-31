@@ -1,6 +1,7 @@
 """Build the game as a Windows program with the compiler in wintools/.
-usage: python -I tools/build_win.py [runtime|all] [--jobs N]
-runtime = compile everything except the recompiled game code (finds porting errors fast); all = everything, then link.
+usage: python -I tools/build_win.py [runtime|all|early] [--jobs N]
+runtime = compile everything except the recompiled game code (finds porting errors fast); all = everything, then link;
+early = what does not need the converted game, for from_swf.py to run beside the conversion (--movies: the small movies are ready).
 Only files that changed (or whose compile command changed) are compiled again."""
 import sys, os, re, struct, shutil, subprocess, pathlib, time, hashlib, zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -37,10 +38,12 @@ rt.update({f.stem: f for f in PAT.glob("*.c")})
 rt.update({f.stem: f for f in PORT.glob("*.c")})
 rt.update({"z_"+f.stem: f for f in Z.glob("*.c") if not f.stem.startswith("gz")})
 MOV, GEN = ROOT/"build/movies", OUT/"movies"   # the game's extra Flash files
-subprocess.run([sys.executable, "-I", str(ROOT/"tools/gen_movies.py"), str(GEN)], check=True)
-movie_c = sorted(f for m in ("sounds", "intro") for f in MOV.glob(f"{m}/RecompiledABC/*.c") if not f.stem.endswith("_registry"))
-rt.update({f.stem: f for f in [*movie_c, *sorted(GEN.glob("*.c"))]})
-s = (TAB/"big_tables.S").read_text()
+MOVIES = MODE != "early" or "--movies" in sys.argv
+if MOVIES:
+    subprocess.run([sys.executable, "-I", str(ROOT/"tools/gen_movies.py"), str(GEN)], check=True)
+    movie_c = sorted(f for m in ("sounds", "intro") for f in MOV.glob(f"{m}/RecompiledABC/*.c") if not f.stem.endswith("_registry"))
+    rt.update({f.stem: f for f in [*movie_c, *sorted(GEN.glob("*.c"))]})
+s = (TAB/"big_tables.S").read_text() if MODE != "early" else ""
 s = re.sub(r"\.section [^\n]*", ".data", s); s = re.sub(r"\n\s*\.(type|size) [^\n]*", "", s)
 # The big data goes into the program compressed and is unpacked at start, which halves the program's size.
 PACK = OUT/"packed"; PACK.mkdir(parents=True, exist_ok=True); packed = []
@@ -49,23 +52,31 @@ def write_new(path, text):
 SPLIT = {"path_data": 12}   # stored column by column, which packs a third smaller
 REMADE = {"bbr_snd_raw": "bbr_snd_image", "bbr_jb_raw": "bbr_jb_image"}   # a movie's file is its unpacked form packed again, so it is made, not stored
 remade, sizes = [], {}
+def place(sym): return PACK/f"{sym}.{SPLIT.get(sym, 1)}.z6"   # the name says how it was packed, so another way means another file
+def press(sym, src):
+    k, z = SPLIT.get(sym, 1), place(sym)
+    if not z.exists() or z.stat().st_mtime < src.stat().st_mtime:
+        data = src.read_bytes()
+        z.write_bytes(zlib.compress(b"".join(data[i::k] for i in range(k)), 6))   # 9 takes three times as long and saves nothing
+INCBIN = r'(?m)^(\w+):\n\t\.incbin "([^"]+)"'
 def pack(asm):
     out = []
-    for sym, name in re.findall(r'(?m)^(\w+):\n\t\.incbin "([^"]+)"', asm):
+    for sym, name in re.findall(INCBIN, asm):
         src = TAB/name; size = sizes[sym] = src.stat().st_size
         out.append(f'\t.bss\n\t.globl {sym}\n\t.p2align 4\n{sym}:\n\t.space {size}\n')
         if sym in REMADE: remade.append((sym, REMADE[sym], zlib.crc32(src.read_bytes()))); continue
-        k = SPLIT.get(sym, 1); z = PACK/f"{sym}.{k}.z6"   # the name says how it was packed, so another way means another file
-        if not z.exists() or z.stat().st_mtime < src.stat().st_mtime:
-            data = src.read_bytes()
-            z.write_bytes(zlib.compress(b"".join(data[i::k] for i in range(k)), 6))   # 9 takes three times as long and saves nothing
+        k, z = SPLIT.get(sym, 1), place(sym)
         packed.append((sym, size, z.stat().st_size, k))
         out.append(f'\t.section .rdata,"dr"\n\t.globl packed_{sym}\npacked_{sym}:\n\t.incbin "{z.as_posix()}"\n')
     return "".join(out)
 step("changes to the runtime")
 bt, md = OUT/"big_tables.S", OUT/"movie_data.S"
-write_new(bt, pack(s)); write_new(md, pack((GEN/"movie_data.S").read_text()))
-write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <string.h>\n#include <zlib.h>\n"
+if MOVIES:
+    m = (GEN/"movie_data.S").read_text()
+    with ThreadPoolExecutor(JOBS) as ex:   # side by side
+        list(ex.map(lambda x: x[0] in REMADE or press(x[0], TAB/x[1]), re.findall(INCBIN, s) + re.findall(INCBIN, m)))
+    write_new(md, pack(m) if MODE == "early" else (write_new(bt, pack(s)), pack(m))[1])
+if MODE != "early": write_new(OUT/"unpack.c", "#include <stdlib.h>\n#include <string.h>\n#include <zlib.h>\n"
     + "".join(f"extern unsigned char {n}[]; extern const unsigned char packed_{n}[];\n" for n, *_ in packed)
     + "".join(f"extern unsigned char {n}[];\n" for n, *_ in remade)
     + """static void part(unsigned char* to, uLongf n, const unsigned char* from, uLong len)
@@ -94,10 +105,11 @@ __attribute__((constructor(101))) static void unpack(void)
     + "".join(f"\tpart({n}, {a}, packed_{n}, {b});\n" if k == 1 else f"\tcolumns({n}, {a}, packed_{n}, {b}, {k});\n" for n, a, b, k in packed)
     + "".join(f"\tremake({n}, {sizes[n]}, {i}, {sizes[i]}, {crc}u);\n" for n, i, crc in remade)
     + "}\n")
-rt["movie_data"] = md; rt["unpack"] = OUT/"unpack.c"
+if MOVIES: rt["movie_data"] = md
+if MODE != "early": rt["unpack"] = OUT/"unpack.c"
 game = sorted((B/"RecompiledABC").glob("*.c")) + sorted((B/"RecompiledScripts").glob("*.c"))
 game += [f for f in sorted((B/"RecompiledTags").glob("*.c")) if f.name != "draws.c"] + [TAB/"draws.c", bt]
-game = {f.stem: f for f in game}
+game = {f.stem: f for f in game} if MODE != "early" else {}   # half written then
 
 # The timeline files spell out whole movies and sounds as byte lists. Those bytes are already inside the movie files
 # above, so a copy of each timeline points there instead of storing them again. A list not found there stays as it is.
@@ -149,7 +161,7 @@ INC = [PORT/"compat", ix, B/"RecompiledABC", B/"RecompiledScripts", B/"Recompile
 INC += [RT/"include"/d for d in ("actionmodern","libswf","memory","rendering","audio","avm2")]
 INC += [RT/"lib/c-hashmap", RT/"lib/o1heap", RT/"lib/stb", RT/"third_party/libtess2", RT/"third_party/quickjs-libregexp",
         RT/"third_party/lzma", RT/"src/avm2", RT/"src/actionmodern", RT/"src/rendering", RT/"src/libswf", Z, SDL/"include", WG/"include"]
-INC += sorted({f.parent for f in movie_c})
+INC += [MOV/"intro/RecompiledABC", MOV/"sounds/RecompiledABC"]
 # Needs an x86-64 processor with AVX2 and BMI2.
 # -ffp-contract=off stays with it: without it a*b+c is fused into one instruction and rounds differently.
 CPU = ["-march=skylake", "-ffp-contract=off"]
@@ -187,7 +199,11 @@ def compile_it(it):
     tmp.replace(o)
     if f.suffix != ".S": stamp.write_text(how)
 
-todo = dict(rt) if MODE == "runtime" else {**rt, **game}
+todo = {**rt, **game} if MODE == "all" else dict(rt)
+if MODE == "early":   # not what reads the converted game's headers, nor what patch_game.py still changes
+    later = (ROOT/"tools/patch_game.py").read_text(encoding="utf-8")
+    wait = re.compile(rb'\b(abc_gen|out|script_decls|constants|draws)\.h"')
+    todo = {k: f for k, f in todo.items() if f.suffix != ".c" or not (wait.search(f.read_bytes()) or f"/{f.name}" in later or "libtess2" in f.parts)}
 def work(it):   # a guess at how long a file takes; the longest go first, so no core waits for one at the end
     n = it[1].stat().st_size
     return n * (0.03 if it[0].endswith("timeline") else 0 if it[1].suffix == ".S" else 1 if it[0].startswith(("abc", "jb_", "snd_")) else 2)
@@ -199,6 +215,7 @@ with ThreadPoolExecutor(JOBS) as ex:
         if i % 100 == 0: print(f"{i}/{len(todo)} files, {time.time()-t0:.0f}s, {bad} failed", flush=True)
 print(f"compiled {len(todo)-bad}/{len(todo)} in {time.time()-t0:.0f}s", flush=True)
 if os.environ.get("BBR_TIMES"): print("slowest files:", ", ".join(f"{n} {s:.0f}" for s, n in sorted(slow, reverse=True)[:25]), flush=True)
+if MODE == "early": sys.exit(0)   # what failed is tried again, and reported, by the real build
 if bad: sys.exit(1)
 STEP[0] = time.time()
 if MODE != "runtime":
