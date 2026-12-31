@@ -112,6 +112,7 @@ steps = [
  ("\tWGPUCommandBuffer cmd = wgpuCommandEncoderFinish(ctx->encoder, &cmd_desc);\n", "\twin_dump_copy(ctx);\n\twin_gl_show(ctx);\n\tconst double t_submit = emscripten_get_now();\n\tWGPUCommandBuffer cmd = wgpuCommandEncoderFinish(ctx->encoder, &cmd_desc);\n"),
  ("\twgpuQueueSubmit(ctx->queue, 1, &cmd);\n\tdyn_vtx_destroy_old();\n", "\twgpuQueueSubmit(ctx->queue, 1, &cmd);\n\twin_submit_ms += emscripten_get_now() - t_submit;\n\twin_dump_write(ctx);\n\tdyn_vtx_destroy_old();\n"),
  (poll, "\textern int win_poll(SWFAppContext* app);\n\treturn win_poll(app_context);\n"),
+ ("\tif (!SDL_Init(SDL_INIT_VIDEO))\n", "\tSDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, \"1\");   // the click that brings the window back counts in the game too\n\tif (!SDL_Init(SDL_INIT_VIDEO))\n"),
  ('SDL_CreateWindow("TestSWFRecompiled", ctx->width, ctx->height,\n\t                               SDL_WINDOW_RESIZABLE)',
   'SDL_CreateWindow("Burrito Bison Revenge", ctx->width, ctx->height, 0)'),
  ("\t\tctx->surface_view = wgpuTextureCreateView(surf_tex.texture, NULL);\n", "\t\twin_gl_begin(ctx, &surf_tex);\n\t\tctx->surface_view = wgpuTextureCreateView(surf_tex.texture, NULL);\n"),

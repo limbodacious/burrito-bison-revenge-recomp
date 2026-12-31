@@ -5,8 +5,8 @@ bills into bitmaps at stage size (Bitmapifier), and fullscreen then blows those 
   * Avatar.ffUpdateClip (abc84) shows it that much smaller, smoothed. The game's own x and y come first,
     from the full scale, so place and size on the stage stay the same.
   * ScrollingPane (abc196) makes no picture of the walls, stands and ground: they are drawn from their shapes,
-    sharp at any size (bbr_bake_live). Each piece is one unit wider
-    (bbr_bake_piece) and laid with one unit of overlap, the ground with 4 (ScrollingLayer, abc95), so that no seam shows.
+    sharp at any size (bbr_bake_live). The pieces lie 3 units over each other (bbr_bake_piece, bbr_bake_lap;
+    ScrollingLayer, abc95) and the ground's two ends are at the same heights (bbr_ground_ends), so that no seam shows.
 - apply(rel, text), avm2_bitmap.c: how dense a picture may be, and the memory budget (300 MB on top).
 The density stays with its picture, as eighths in the BitmapData's "transparency" (every reader only asks
 whether it is 0; 1 = an ordinary picture)."""
@@ -81,6 +81,13 @@ def apply_game(patch):
         ("\t// 71: PushInt 1\n\tstk[sp++] = avm2_integer(1);\n\t// 72: Subtract\n",
          "\t// 71: PushInt 1\n\tstk[sp++] = avm2_number(bbr_bake_lap(act->ctx, loc[0]));\n\t// 72: Subtract\n"),
     ], "BBR-LAP")
+    # Every layer needs the overlap: each end fades over two screen pixels, and with one unit the sky came through
+    # (little blue bars in the clouds). Waiting until 790 stays the ground's alone.
+    patch(F, [
+        ("\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(bbr_wide_on() && bbr_bake_lap(act->ctx, loc[0]) > 1.0 ? 70 : 100);\n",
+         "\textern int bbr_bake_ground(Avm2Context*, Avm2Value);   // BBR-GROUND\n\t// 57: PushInt 100\n\tstk[sp++] = avm2_integer(bbr_wide_on() && bbr_bake_ground(act->ctx, loc[0]) ? 70 : 100);\n"),
+        ("\t// 71: PushInt 1\n", "\textern double bbr_bake_lap(Avm2Context*, Avm2Value);\n\t// 71: PushInt 1\n"),
+    ], "BBR-GROUND")
 
 RUN = r'''// --- BBR-BAKE (tools/patch_bake.py) ---------------------------------------
 #define BAKE_SIDE 1024.0                      // up to here a picture may be twice the size
@@ -108,17 +115,45 @@ int bbr_bake_live(void)
 	if (live < 0) { const char* e = getenv("BBR_LIVE"); live = bake_want() > 1.0 && !(e != NULL && *e == '0'); }
 	return live;
 }
-// The level file places the first pieces edge to edge: one unit wider, so that no light line shows between them.
+// The level file places the first pieces edge to edge: one unit wider, and the second one (past 500) 2 to the left.
+// Not the ground (sprite 867), which overlaps by 3.8 there.
 void bbr_bake_piece(Avm2Context* ctx, Avm2Value pane)
 {
 	const double w = avm2_coerce_to_number(ctx, avm2_get_public_property(ctx, pane, "width", 5, NULL));
 	if (w > 1.0) avm2_set_public_property(ctx, pane, "width", 5, avm2_number(w + 1.0));
+	const Avm2DisplayObjectExt* ext = pane.kind == AVM2_VALUE_OBJECT ? avm2_display_ext_of(ctx, pane.u.obj) : NULL;
+	const double x = avm2_coerce_to_number(ctx, avm2_get_public_property(ctx, pane, "x", 1, NULL));
+	if (ext != NULL && ext->char_id != 867 && x > 500.0) avm2_set_public_property(ctx, pane, "x", 1, avm2_number(x - 2.0));
 }
-// How far a layer's pieces lie over each other: more for the ground (sprite 868), whose paints have ragged ends.
-double bbr_bake_lap(Avm2Context* ctx, Avm2Value layer)
+// 1 = this layer is the ground (sprite 868).
+int bbr_bake_ground(Avm2Context* ctx, Avm2Value layer)
 {
 	const Avm2DisplayObjectExt* ext = bbr_bake_live() && layer.kind == AVM2_VALUE_OBJECT ? avm2_display_ext_of(ctx, layer.u.obj) : NULL;
-	return ext != NULL && ext->char_id == 868 ? 4.0 : 1.0;
+	return ext != NULL && ext->char_id == 868;
+}
+// How far a layer's pieces lie over each other: up to 1 unit of ragged paint and two soft edges of a screen pixel.
+// The safe's middle layer is only 86 wide: as it was.
+double bbr_bake_lap(Avm2Context* ctx, Avm2Value layer)
+{
+	return bbr_bake_live() && avm2_coerce_to_number(ctx, avm2_get_public_property(ctx, layer, "width", 5, NULL)) > 800.0 ? 3.0 : 1.0;
+}
+// Where the ground repeats, its lines met up to 2.4 units apart: a step in the outline and the bands under it. The
+// left end's points go to the height the right end has. First row of the shape's path, rows, x, y, new y (twips).
+__attribute__((constructor)) static void bbr_ground_ends(void)
+{
+	extern float path_data[][3];
+	static const int32_t to[][5] = {
+		{966205,6162,0,3719,3722}, {966205,6162,0,3731,3758}, {966205,6162,81,3740,3759}, {966205,6162,0,4247,4200},
+		{966205,6162,1,4247,4200},                                   // 861, the arena
+		{972367,1820,10,4061,4080},                                  // 862, the sweet desert
+		{974187,321,68,3685,3704}, {974187,321,0,3986,3996},         // 863, the gummy forest
+		{977312,508,0,3982,3992},                                    // 866, the safe
+	};
+	const char* off = getenv("BBR_ENDS");
+	if (off != NULL && *off == '0') return;
+	for (size_t i = 0; i < sizeof(to) / sizeof(to[0]); i++)
+		for (int r = to[i][0]; r < to[i][0] + to[i][1]; r++)
+			if (path_data[r][0] >= 2.0f && path_data[r][1] == (float) to[i][2] && path_data[r][2] == (float) to[i][3]) path_data[r][2] = (float) to[i][4];
 }
 // The density for a picture of *w x *h, in eighths; sets the size to make (even, so that it can halve).
 double bbr_bake_pick(double* w, double* h)

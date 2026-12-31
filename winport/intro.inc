@@ -12,8 +12,7 @@ static int g_bbr_game_started;
 
 // The loading bar. Flash filled it while the file came in; here all of it is in memory already, so it fills
 // over a set time. Flash then slid in a PLAY button and waited for it; this goes on by itself.
-#define BAR_WAIT 12   // ticks: all black, the first pictures are slow to make
-#define BAR_IN 14     // ticks: the black fades (COVER_FADE), the bar at 0
+#define BAR_IN 14     // ticks: the bar at 0, the first pictures are slow to make
 #define BAR_FILL 68   // ticks: 0 to 100, 1.5 s
 #define BAR_FULL 38   // ticks: full, as long as in the file (the bar's frames 101 to 138)
 static int g_bbr_load = -1;   // ticks the bar has been up; -1 = not showing
@@ -63,8 +62,7 @@ __attribute__((constructor)) static void bbr_teeth_fix(void)
 static Avm2Object* bbr_child(Avm2Context* ctx, Avm2Object* of, const char* name);
 
 // Without the intro the game would be seen setting itself up (the plain purple, then the menu buttons, then the
-// title). A black cover lies over it until the title has come in, then fades. The same one lies over the loading bar
-// until that is in its place.
+// title). A black cover lies over it until the title has come in, then fades.
 #define COVER_FADE 8      // ticks: under a fifth of a second
 #define COVER_MOST 450    // ticks: it goes after 10 s even if the title is not found
 #define TITLE_READY 18    // the title's frame to start at: the fade ends as the title stops moving (25)
@@ -107,7 +105,6 @@ static Avm2Object* bbr_find(Avm2Context* ctx, Avm2Object* of, const char* name, 
 static void bbr_cover_step(Avm2Context* ctx)
 {
 	Avm2DisplayObjectExt* x = avm2_display_ext_of(ctx, g_bbr_cover);
-	if (g_bbr_load == 0) return;   // the loading bar is not up yet
 	if (g_bbr_cover_fade == 0 && g_bbr_intro == NULL)
 	{
 		Avm2Object* title = bbr_find(ctx, ctx->root, "s_splash", 3);
@@ -128,6 +125,8 @@ static void bbr_cover_step(Avm2Context* ctx)
 	x->parent = NULL;
 	g_bbr_cover = NULL;
 }
+
+static int bbr_bar_step(Avm2Context* ctx);
 
 void bbr_intro_begin(Avm2Context* ctx)
 {
@@ -173,8 +172,8 @@ void bbr_intro_begin(Avm2Context* ctx)
 	else
 	{
 		g_bbr_load = 0;
-		bbr_cover_begin(ctx, "black until the loading bar is in its place");
 		x->playing = 0;   // it stays on frame 1 while the bar is up
+		bbr_bar_step(ctx);   // all in its place before the first picture
 	}
 	fprintf(stderr, "[intro] start\n");
 }
@@ -211,9 +210,7 @@ static int bbr_bar_step(Avm2Context* ctx)
 {
 	Avm2Object* pre = bbr_child(ctx, g_bbr_intro, "preloader");
 	Avm2DisplayObjectExt* p = pre != NULL ? avm2_display_ext_of(ctx, pre) : NULL;
-	static int wait = BAR_WAIT;
-	const int t = wait > 0 ? 0 : g_bbr_load++;
-	if (wait > 0) wait--;
+	const int t = g_bbr_load++;
 	if (p == NULL || p->timeline == NULL || t >= BAR_IN + BAR_FILL + BAR_FULL) return 0;
 
 	// The other clips have no code here to stop them: the ad box off the screen, the two logos at rest.
@@ -223,7 +220,7 @@ static int bbr_bar_step(Avm2Context* ctx)
 	for (uint32_t i = 0; i < x->render_len; i++)
 		if (x->render_list[i] != pre && x->render_list[i] != ads) bbr_still(ctx, x->render_list[i]);
 
-	// Logo and bar are at rest from the start, under the black: sliding in, they showed at the widescreen's sides first.
+	// Logo and bar are at rest from the start, from the first picture: sliding in, they showed at the widescreen's sides first.
 	bbr_hold(ctx, pre, 91);   // "noAds" (54 on), at its stop(); 92 on is the PLAY button
 
 	int percent = t <= BAR_IN ? 0 : (t - BAR_IN) * 100 / BAR_FILL;

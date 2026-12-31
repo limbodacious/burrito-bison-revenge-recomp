@@ -124,6 +124,33 @@ patch("RecompiledABC/abc380_methods.c", [
 \t// 662: SetPropertyStatic mn[40] x
 """),
     ('#include "abc_gen.h"\n', '#include "abc_gen.h"\nextern Avm2Value avm2_get_public_property(Avm2Context*, Avm2Value, const char*, size_t, bool*);\n')], "BBR-PIECES")
+# Pressing Skip (or Play, or Retry) again while a level was already starting started it twice: two levels over each
+# other. One start at a time: from the press until 2.5 s after the level is in, every other press does nothing.
+# If the level never came (15 s), pressing works again.
+F68 = "RecompiledABC/abc68_methods.c"   # intrface.FPI
+ONCE = """// BBR-ONCE (tools/patch_game.py): one start of a level at a time
+extern unsigned long long SDL_GetTicks(void);
+static unsigned long long bbr_start_at, bbr_start_in;
+static int bbr_start_on;
+static int bbr_start_busy(void)
+{
+\tconst unsigned long long now = SDL_GetTicks();
+\treturn bbr_start_on ? now - bbr_start_at < 15000 : bbr_start_in != 0 && now - bbr_start_in < 2500;
+}
+static void bbr_start_go(void) { bbr_start_on = 1; bbr_start_at = SDL_GetTicks(); }
+static void bbr_start_done(void) { bbr_start_on = 0; bbr_start_in = SDL_GetTicks(); }
+"""
+def once(n):   # a press that starts a level: beginUnlimitedGameplay (73), beginGameplay (77), resetLevel (89)
+    s = f"\tavm2_setup_locals(loc, 2, act, {n});\n"
+    return s, s + "\tif (bbr_start_busy()) return avm2_undefined();\n"
+def done(n):   # the level is in: beginGameplay2 (75), beginGameplay4 (76), resetLevel2 (90)
+    s = f"\treturn avm2_op_coerce_return(act, {n}, avm2_undefined());\n"
+    return s, "\tbbr_start_done();\n" + s
+GO = "\treturn avm2_op_coerce_return(act, %d, avm2_undefined());\n}"
+patch(F68, [('#include <avm2/avm2_globals.h>\n', '#include <avm2/avm2_globals.h>\n' + ONCE),
+    once(73), once(77), once(89), done(75), done(76), done(90),
+    (GO % 73, "\tbbr_start_go();\n" + GO % 73), (GO % 77, "\tbbr_start_go();\n" + GO % 77),   # 77 goes to 73 for survival, and returns before
+    ('\t// 37: PushString str[307] "transitionSwitch"\n', '\tbbr_start_go();\n\t// 37: PushString str[307] "transitionSwitch"\n')], "BBR-ONCE")
 import patch_bake; patch_bake.apply_game(patch)   # sharp_art (BBR_ART): sharper moving pictures
 if silent:
     H ="\tavm2_setup_locals(loc, 6, act, 28);\n"
