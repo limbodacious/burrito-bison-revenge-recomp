@@ -1,7 +1,8 @@
 """Paint sprites-start.bin with the finished game: the pictures it would otherwise paint while you play.
 usage: python -I tools/paint_start.py [size like 1920x1080]...   (none: this PC's screens and the game's first window)
 The game runs unseen and silent, paints what winport/pictures.txt lists from the player's own game data, and closes.
-build_win.py does this at the end of a build, and stops when a size misses a picture. Then an older file stays as it was."""
+Only for tests on this PC: a player's own PC paints them on the first start (winport/convert/first_start.cpp). When a size misses
+a picture, an older file stays as it was."""
 import ctypes, hashlib, os, pathlib, re, shutil, subprocess, sys, time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP, WORK = ROOT / "build/win/app", ROOT / "build/win/paint"

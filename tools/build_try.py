@@ -46,4 +46,5 @@ run(b["LLVM"]/"bin/x86_64-w64-mingw32-windres.exe", OBJ/"icon.rc", "-O", "coff",
 run(b["CC"], f'@{OBJ/"objs.rsp"}', "-o", T/"app/BurritoBisonRevenge.exe", "-Wl,--stack,75497472", "-Wl,--subsystem,windows", "-Wl,-S", f"-L{b['SDL']/'lib'}", "-lSDL3", b["WG"]/"lib/libwgpu_native.dll.a", "-lm", "-l:libwinpthread.a")
 import shutil
 for f in (WIN/"app/SDL3.dll", WIN/"app/wgpu_native.dll", WIN/"lunch/app/settings.ini"): shutil.copy2(f, T/"app")
+import game_data; game_data.share(WIN/"app", T/"app")
 print(f"PASS built {T/'app'} in {time.time() - t0:.0f} s")

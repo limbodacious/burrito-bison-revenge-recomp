@@ -27,7 +27,7 @@ def art(prefix, code):   # its picture tables have the same names as the game's:
     s += [f"\te->{a}_data_ptr = (const void*) {prefix}{a}_data; e->{a}_count = {prefix}{a}_count;" for a in ("stroke_run", "fill_run", "glyph_low", "morph_run")]
     s += [f"\te->stroke_centre_count = sizeof({prefix}stroke_centre_data) / 8;", "\tif (e->stroke_run_count == 0) e->stroke_run_data_ptr = NULL;"]
     write(out/f"{prefix}draws.c", ("// Written by tools/gen_movies.py\n#include <recomp.h>\n#include <libswf/swf.h>\n"
-        + "".join(f"#define {a} {prefix}{a}\n" for a in names) + f'#include "{src.as_posix()}"\n' + "".join(f"#undef {a}\n" for a in names)
+        + "".join(f"#define {a} {prefix}{a}\n" for a in names) + f'#include "{(out.parent/"lifted"/(prefix + "tables.c")).as_posix()}"\n' + "".join(f"#undef {a}\n" for a in names)
         + f"void {prefix}art(MovieEntry* e)\n{{\n" + "\n".join(s) + "\n}\n").encode())
     ext.append(f"void {prefix}art(MovieEntry* e);")
 

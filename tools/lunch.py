@@ -142,6 +142,7 @@ if __name__ == "__main__":
         for n in ("BurritoBisonRevenge.exe", "BurritoBisonRevenge.exe.syms", "SDL3.dll", "wgpu_native.dll"):
             if not (APP/n).exists(): os.link(WIN/"app"/n, APP/n)
             elif not (APP/n).samefile(WIN/"app"/n): sys.exit(f"ERROR {APP/n} is from another build; nothing was started")
+        import game_data; game_data.share(WIN/"app", APP)
         text = (WIN/"app/settings.ini").read_bytes().decode("utf-8", "replace")
         (APP/"settings.ini").write_bytes(re.sub(r"(?m)^(low_graphics\s*=\s*)1", r"\g<1>0", text).encode("utf-8"))
         watcher = subprocess.Popen([sys.executable, "-I", str(ROOT/"tools/watch.py"), str(WATCH), str(os.getpid())], stdout=open(OUT/"watch.log", "w"), stderr=subprocess.STDOUT)

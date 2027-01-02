@@ -8,7 +8,7 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 
 ![License](https://img.shields.io/github/license/limbodacious/burrito-bison-revenge-recomp) ![Version](https://img.shields.io/github/v/release/limbodacious/burrito-bison-revenge-recomp) ![Downloads](https://img.shields.io/github/downloads/limbodacious/burrito-bison-revenge-recomp/total)
 
-**You need your own copy of the game.** This download has no game files, art or sound. It is a builder: you give it your `.swf` file and it makes the program on your PC.
+**You need your own copy of the game.** Apart from the icon, this download has no game files, art or sound. The first time you open it, it makes them from your `.swf` file, on your PC.
 
 **Work in progress.** Menu, flight, shop, sound and saving run. There are still stalls, and on some Intel graphics chips the graphics driver can reset and close the game.
 
@@ -29,18 +29,18 @@ Windows 10 or 11, 64-bit. Built and tried on Windows 11.
 
 - The original Kongregate file `bbr_k.swf` (8,590,579 bytes). Other versions are refused.
 - A processor with AVX2 and BMI2 (most from 2015 on).
-- 1 GB of free space and an internet connection for the build.
+- 400 MB of free space and 1 GB of free memory.
 
 ## Download and install
 
 1. Click the green **Download for Windows** button above.
-2. In your Downloads folder, right-click the zip and click **Extract All**. A short path such as `C:\games` works best.
-3. In the extracted folder, drag your `bbr_k.swf` file onto **Build.bat**.
-4. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. If it asks **Do you want to run this file?**, click **Run**.
-5. Wait. The build uses your Python and Node if you have them and downloads what is missing. Near the end it draws the game's pictures ahead of time from your file, for your screen sizes, so the first start is quick. When it finishes it removes everything it only needed for building, which leaves a game of about 180 MB. The first start copies those pictures into `save`, about 100 MB more.
-6. When you see **Done**, a folder opens. Double-click **BurritoBisonRevenge.exe**.
+2. In your Downloads folder, right-click the zip and click **Extract All**.
+3. Put your `bbr_k.swf` file in the extracted folder.
+4. Double-click **BurritoBisonRevenge.exe**. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**.
+5. Wait for the progress window. It makes the game's art and sound from your file, then draws its pictures for your screen. This happens once.
+6. The game opens.
 
-Keep the two `.dll` files next to the program. Do not share the built folder: the program contains the game.
+Keep all the files of the folder together. Do not share the `game-data` and `save` folders: they hold the game's art.
 
 ## Use
 
@@ -80,7 +80,30 @@ Delete `settings.ini` to go back to the defaults. These are the ones people chan
 - To import a Flash save, put its `.sol` files in `save` and start the game. If you add none, the game looks in your Flash and Ruffle folders for a further-along save.
 - To restore, close the game and copy the `.bak` or `save/backup-...` files back.
 
+## Data
+
+- **Where:** the `save` folder next to the program. The game owns it.
+- **Look up or change:** in the game, or import `.sol` files as above.
+- **Back up:** copy the `save` folder. **Restore:** see [Saves](#saves).
+- The `.db` files under `build` are throwaway browser caches from building, not game data.
+
 ## Troubleshooting
+
+| You see | Fix |
+| --- | --- |
+| It asks for your `bbr_k.swf` | Put the file in the game's folder, or pick it in the window that opens |
+| It says the file is not the right one | Your file is a different version of the game. Use the original Kongregate `bbr_k.swf` (8,590,579 bytes) |
+| A file in `game-data` is damaged or from another version | Delete the `game-data` folder and open the game again |
+| The program stops at once with an illegal instruction | Your processor is too old for this build |
+| The screen flickers and the game closes | The graphics driver reset. Try another `renderer`, then `low_graphics = 1` |
+| The game is slow | Set `low_graphics = 1` in `settings.ini` |
+
+## Build it yourself
+
+You don't need this to play. It takes an internet connection and 1 GB of free space.
+
+1. Download the source code and extract it to a short path such as `C:\games`.
+2. Drag your `bbr_k.swf` file onto **Build.bat** and wait for **Done**. It uses your Python and Node if you have them and downloads what is missing.
 
 | You see | Fix |
 | --- | --- |
@@ -92,9 +115,6 @@ Delete `settings.ini` to go back to the defaults. These are the ones people chan
 | `Wrong SHA-256 for ...` while downloading | A download changed or broke. Extract a fresh copy and try again |
 | `Need both original SWFRecomp.js and SWFRecomp.wasm` | The converter's website changed, see below |
 | `already exists. Use tools/build_win.py all` | Run `Build.bat` again, it continues from the converted game |
-| The program stops at once with an illegal instruction | Your processor is too old for this build |
-| The screen flickers and the game closes | The graphics driver reset. Try another `renderer`, then `low_graphics = 1` |
-| The game is slow | Set `low_graphics = 1` in `settings.ini` |
 
 **The converter:** the game is converted by [SWFRecomp-CC](https://github.com/PeerInfinity/SWFRecomp-CC/tree/02621d76b28adefa2c7fb88a974fcf9f5797b559). Its website only serves the newest converter. If that changes, the builder stops. A saved copy of `SWFRecomp.js` and `SWFRecomp.wasm` from the December 26, 2026 version can go in a `recompiler` folder.
 

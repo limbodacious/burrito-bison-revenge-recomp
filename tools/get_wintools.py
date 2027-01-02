@@ -245,6 +245,16 @@ def get_converter():
     fetch("https://nodejs.org/dist/v24.19.0/win-x64/node.exe", NODE, NODE_HASH, 128 << 20)
 
 
+def get_converter_source(to):
+    """The converter's own C++ at REV, for FirstStart.exe. converter.sha256 lists the files it needs."""
+    def get(line):
+        want, name = line.split()
+        fetch(RAW + "SWFRecomp/" + name, to / member(name), want)
+    manifest = Path(__file__).with_name("converter.sha256").read_text().splitlines()
+    with ThreadPoolExecutor(12) as pool:
+        list(pool.map(get, manifest))
+
+
 def get_runtime(bundle):
     def get(line):
         want, name = line.split()

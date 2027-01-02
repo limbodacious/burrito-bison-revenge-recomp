@@ -92,4 +92,5 @@ if __name__ == "__main__":
     subprocess.run(["compact.exe", "/C", "/I", "/Q", str(OUT/"BurritoBisonRevenge.exe")], capture_output=True)
     for dll in ("SDL3.dll", "wgpu_native.dll"): shutil.copy2(WIN/"app"/dll, OUT)
     shutil.copy2(WIN/"lunch/app/settings.ini", OUT)
+    import game_data; game_data.share(WIN/"app", OUT)
     print("PASS built", OUT/"BurritoBisonRevenge.exe", (OUT/"BurritoBisonRevenge.exe").stat().st_size >> 20, "MB")

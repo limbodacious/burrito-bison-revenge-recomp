@@ -147,11 +147,11 @@ def prepare(files):
 
 def tidy():
     """Remove what only the build needed, so the game is all that stays. Set BBR_KEEP=1 to keep it."""
-    if os.environ.get("BBR_KEEP"):
+    if os.environ.get("BBR_KEEP") or (ROOT / ".git").exists():   # a Git checkout is where the port is made: it needs all of this
         return
     print("Removing build files (set BBR_KEEP=1 to keep them)", flush=True)
     for d in ("build/game", "build/movies", "build/tables-orig", "build/win/obj", "build/win/packed",
-              "build/win/patched", "build/win/movies", "build/win/dedup", "build/win/inc", "build/win/unity", "wintools", "recompiler"):
+              "build/win/patched", "build/win/movies", "build/win/dedup", "build/win/lifted", "build/win/inc", "build/win/unity", "wintools", "recompiler"):
         shutil.rmtree(deps.local(ROOT / d), ignore_errors=True)
 
 
@@ -160,6 +160,7 @@ def main():
     parser.add_argument("swf", type=Path)
     parser.add_argument("--wrapper", type=Path, help="original bbr_k.swf when passing the inner game.swf")
     parser.add_argument("--check", action="store_true", help="verify input only, offline, without writing")
+    parser.add_argument("--convert-only", action="store_true", help="make everything build_win.py needs, then stop: build/win/app stays as it is")
     args = parser.parse_args()
     files = movies(args.swf, args.wrapper)
     print("Verified Kongregate wrapper, game and sounds.", flush=True)
@@ -171,6 +172,9 @@ def main():
     prepare(files)
     ready = time.time()
     print(f"Downloaded and converted in {(ready - start) / 60:.1f} minutes", flush=True)
+    if args.convert_only:
+        print("Next: python -I tools/build_win.py all --release")
+        return
     run("build_win.py", "all")
     print(f"Whole build: {(time.time() - start) / 60:.1f} minutes", flush=True)
 
